@@ -1,3 +1,11 @@
+基于原版的PHP修改的，下面是原版的PHP的readme内容。
+
+编译：'/sddata/DEV/php/php-8.6.0/configure' CFLAGS="-fPIE -O2"  LDFLAGS="-pie"   '--prefix=/data/app/php86' '--enable-fpm' '--enable-shared' '--enable-static' '--with-pdo_mysql' '--enable-cli' '--enable-sockets' '--enable-dom' '--enable-fileinfo' '--enable-xml' '--enable-calendar' '--with-openssl' '--enable-mbstring' '--with-curl' '--with-zlib' 'CURL_CFLAGS=-I/usr/include' 'CURL_LIBS=-L/sddata/DEV/php/build-deps/lib -lcurl' '--enable-zts' '--enable-coroutine'  '--enable-soap' '--enable-ftp'  'PKG_CONFIG_PATH=/sddata/DEV/php/build-deps/pkgconfig:/lib64/pkgconfig'
+
+关键：'--enable-zts' '--enable-coroutine' 需要这两个同时开启。
+
+欢迎提 issues，别问，问就是21年就想修改了，一直修改了一半，直到AI加持。
+
 <div align="center">
     <a href="https://www.php.net">
         <img
