@@ -27,7 +27,7 @@ static int fpm_status_request_details_ambiguous(const struct fpm_scoreboard_proc
 	if (!proc) {
 		return 0;
 	}
-	for (i = 0; i < FPM_SCOREBOARD_REQUEST_SLOTS; i++) {
+	for (i = 0; proc->request_slots && i < proc->request_slot_count; i++) {
 		if (proc->request_slots[i].used && ++used > 1) {
 			return 1;
 		}
@@ -82,7 +82,7 @@ static int fpm_status_reduce_request_slots(const struct fpm_scoreboard_proc_s *p
 	oldest_age->tv_sec = oldest_age->tv_usec = 0;
 	longest_duration->tv_sec = longest_duration->tv_usec = 0;
 
-	for (i = 0; i < FPM_SCOREBOARD_REQUEST_SLOTS; i++) {
+	for (i = 0; proc->request_slots && i < proc->request_slot_count; i++) {
 		const struct fpm_scoreboard_request_s *slot = &proc->request_slots[i];
 		struct timeval age, duration;
 		unsigned int stage;
@@ -203,6 +203,8 @@ unsigned int fpm_status_request_details_selftest(void)
 {
 	struct fpm_scoreboard_proc_s proc = {0};
 	struct fpm_scoreboard_proc_s reversed = {0};
+	struct fpm_scoreboard_request_s proc_slots[FPM_SCOREBOARD_REQUEST_SLOTS_MIN] = {{0}};
+	struct fpm_scoreboard_request_s reversed_slots[FPM_SCOREBOARD_REQUEST_SLOTS_MIN] = {{0}};
 	struct timeval now = {100, 0}, oldest_age, longest_duration;
 	struct timeval reversed_oldest_age, reversed_longest_duration;
 	char *buffer;
@@ -215,6 +217,10 @@ unsigned int fpm_status_request_details_selftest(void)
 	unsigned int occupied_slots, in_flight_slots, reversed_occupied_slots, reversed_in_flight_slots;
 	unsigned int result = 0;
 
+	proc.request_slots = proc_slots;
+	proc.request_slot_count = FPM_SCOREBOARD_REQUEST_SLOTS_MIN;
+	reversed.request_slots = reversed_slots;
+	reversed.request_slot_count = FPM_SCOREBOARD_REQUEST_SLOTS_MIN;
 	if (!fpm_status_request_details_ambiguous(&proc)) {
 		result |= 1u << 0;
 	}
@@ -258,6 +264,9 @@ unsigned int fpm_status_request_details_selftest(void)
 	}
 
 	memset(&proc, 0, sizeof(proc));
+	memset(proc_slots, 0, sizeof(proc_slots));
+	proc.request_slots = proc_slots;
+	proc.request_slot_count = FPM_SCOREBOARD_REQUEST_SLOTS_MIN;
 	if (!fpm_status_reduce_request_slots(NULL, &now, stage_counts, &occupied_slots,
 		&in_flight_slots, &oldest_age, &longest_duration)
 		&& fpm_status_reduce_request_slots(&proc, &now, stage_counts, &occupied_slots,
@@ -284,6 +293,8 @@ unsigned int fpm_status_request_details_selftest(void)
 		result |= 1u << 9;
 	}
 	reversed = proc;
+	memcpy(reversed_slots, proc_slots, sizeof(reversed_slots));
+	reversed.request_slots = reversed_slots;
 	{
 		struct fpm_scoreboard_request_s slot = reversed.request_slots[0];
 		reversed.request_slots[0] = reversed.request_slots[1];
@@ -299,6 +310,9 @@ unsigned int fpm_status_request_details_selftest(void)
 		result |= 1u << 10;
 	}
 	memset(&proc, 0, sizeof(proc));
+	memset(proc_slots, 0, sizeof(proc_slots));
+	proc.request_slots = proc_slots;
+	proc.request_slot_count = FPM_SCOREBOARD_REQUEST_SLOTS_MIN;
 	proc.request_slots[0].used = 1;
 	proc.request_slots[0].request_stage = (enum fpm_request_stage_e) -1;
 	proc.request_slots[0].accepted.tv_sec = 101;
@@ -1059,7 +1073,7 @@ int fpm_status_handle_request(void) /* {{{ */
 					if (!request_proc->used) {
 						continue;
 					}
-					for (slot_index = 0; slot_index < FPM_SCOREBOARD_REQUEST_SLOTS; slot_index++) {
+					for (slot_index = 0; request_proc->request_slots && slot_index < request_proc->request_slot_count; slot_index++) {
 						struct fpm_scoreboard_request_s *request_slot = &request_proc->request_slots[slot_index];
 						struct timeval request_duration;
 						zend_string *tmp_uri = NULL, *tmp_query = NULL, *tmp_method = NULL, *tmp_script = NULL, *tmp_user = NULL;

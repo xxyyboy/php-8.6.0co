@@ -1,0 +1,5 @@
+Fatal error: Uncaught TypeError: openssl_pkey_get_details(): Argument #1 ($key) must be of type OpenSSLAsymmetricKey, false given in /sddata/DEV/php/php-8.6.0co/ext/openssl/tests/bug73478.php:9
+Stack trace:
+#0 /sddata/DEV/php/php-8.6.0co/ext/openssl/tests/bug73478.php(9): openssl_pkey_get_details(false)
+#1 {main}
+  thrown in /sddata/DEV/php/php-8.6.0co/ext/openssl/tests/bug73478.php on line 9

@@ -59,9 +59,39 @@ static void fpm_child_free(struct fpm_child_s *child) /* {{{ */
 		zlog_stream_close(child->log_stream);
 		free(child->log_stream);
 	}
+#ifdef PHP_COROUTINE
+	free(child->terminate_states);
+	free(child->slowlog_states);
+#endif
 	free(child);
 }
 /* }}} */
+
+#ifdef PHP_COROUTINE
+/* One terminate and one slowlog state entry per request slot of the child's pool. */
+static int fpm_child_request_states_init(struct fpm_child_s *child)
+{
+	unsigned int count = fpm_scoreboard_request_slot_count(child->wp);
+
+	child->terminate_states = calloc(count, sizeof(*child->terminate_states));
+	child->slowlog_states = calloc(count, sizeof(*child->slowlog_states));
+	if (!child->terminate_states || !child->slowlog_states) {
+		free(child->terminate_states);
+		free(child->slowlog_states);
+		child->terminate_states = NULL;
+		child->slowlog_states = NULL;
+		return -1;
+	}
+	child->request_slot_count = count;
+	return 0;
+}
+#else
+static int fpm_child_request_states_init(struct fpm_child_s *child)
+{
+	(void) child;
+	return 0;
+}
+#endif
 
 static void fpm_postponed_child_free(struct fpm_event_s *ev, short which, void *arg)
 {
@@ -370,6 +400,12 @@ static struct fpm_child_s *fpm_resources_prepare(struct fpm_worker_pool_s *wp) /
 
 	c->wp = wp;
 	c->fd_stdout = -1; c->fd_stderr = -1;
+
+	if (fpm_child_request_states_init(c) != 0) {
+		zlog(ZLOG_ERROR, "[pool %s] unable to allocate per-request timeout state for new child", wp->config->name);
+		fpm_child_free(c);
+		return 0;
+	}
 
 	if (0 > fpm_stdio_prepare_pipes(c)) {
 		fpm_child_free(c);

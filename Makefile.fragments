@@ -1,0 +1,310 @@
+cli: $(SAPI_CLI_PATH)
+
+$(SAPI_CLI_PATH): $(PHP_GLOBAL_OBJS) $(PHP_BINARY_OBJS) $(PHP_CLI_OBJS)
+	$(BUILD_CLI)
+
+install-cli: $(SAPI_CLI_PATH)
+	@echo "Installing PHP CLI binary:        $(INSTALL_ROOT)$(bindir)/"
+	@$(mkinstalldirs) $(INSTALL_ROOT)$(bindir)
+	@$(LIBTOOL) --mode=install $(INSTALL) -m 0755 $(SAPI_CLI_PATH) $(INSTALL_ROOT)$(bindir)/$(program_prefix)php$(program_suffix)$(EXEEXT)
+	@echo "Installing PHP CLI man page:      $(INSTALL_ROOT)$(mandir)/man1/"
+	@$(mkinstalldirs) $(INSTALL_ROOT)$(mandir)/man1
+	@$(INSTALL_DATA) sapi/cli/php.1 $(INSTALL_ROOT)$(mandir)/man1/$(program_prefix)php$(program_suffix).1
+fpm: $(SAPI_FPM_PATH)
+
+$(SAPI_FPM_PATH): $(PHP_GLOBAL_OBJS) $(PHP_BINARY_OBJS) $(PHP_FASTCGI_OBJS) $(PHP_FPM_OBJS)
+	$(BUILD_FPM)
+
+install-fpm: $(SAPI_FPM_PATH)
+	@echo "Installing PHP FPM binary:        $(INSTALL_ROOT)$(sbindir)/"
+	@$(mkinstalldirs) $(INSTALL_ROOT)$(sbindir)
+	@$(mkinstalldirs) $(INSTALL_ROOT)$(localstatedir)/log
+	@$(mkinstalldirs) $(INSTALL_ROOT)$(localstatedir)/run
+	@$(LIBTOOL) --mode=install $(INSTALL) -m 0755 $(SAPI_FPM_PATH) $(INSTALL_ROOT)$(sbindir)/$(program_prefix)php-fpm$(program_suffix)$(EXEEXT)
+
+	@if test -f "$(INSTALL_ROOT)$(sysconfdir)/php-fpm.conf"; then \
+		echo "Installing PHP FPM defconfig:     skipping"; \
+	else \
+		echo "Installing PHP FPM defconfig:     $(INSTALL_ROOT)$(sysconfdir)/" && \
+		$(mkinstalldirs) $(INSTALL_ROOT)$(sysconfdir)/php-fpm.d; \
+		$(INSTALL_DATA) sapi/fpm/php-fpm.conf $(INSTALL_ROOT)$(sysconfdir)/php-fpm.conf.default; \
+		$(INSTALL_DATA) sapi/fpm/www.conf $(INSTALL_ROOT)$(sysconfdir)/php-fpm.d/www.conf.default; \
+	fi
+
+	@echo "Installing PHP FPM man page:      $(INSTALL_ROOT)$(mandir)/man8/"
+	@$(mkinstalldirs) $(INSTALL_ROOT)$(mandir)/man8
+	@$(INSTALL_DATA) sapi/fpm/php-fpm.8 $(INSTALL_ROOT)$(mandir)/man8/php-fpm$(program_suffix).8
+
+	@echo "Installing PHP FPM status page:   $(INSTALL_ROOT)$(datadir)/fpm/"
+	@$(mkinstalldirs) $(INSTALL_ROOT)$(datadir)/fpm
+	@$(INSTALL_DATA) sapi/fpm/status.html $(INSTALL_ROOT)$(datadir)/fpm/status.html
+phpdbg: $(SAPI_PHPDBG_PATH)
+
+phpdbg-shared: $(SAPI_PHPDBG_SHARED_PATH)
+
+$(SAPI_PHPDBG_SHARED_PATH): $(PHP_GLOBAL_OBJS) $(PHP_BINARY_OBJS) $(PHP_PHPDBG_OBJS)
+	$(BUILD_PHPDBG_SHARED)
+
+$(SAPI_PHPDBG_PATH): $(PHP_GLOBAL_OBJS) $(PHP_BINARY_OBJS) $(PHP_PHPDBG_OBJS)
+	$(BUILD_PHPDBG)
+
+%.c: %.y
+%.c: %.l
+
+sapi/phpdbg/phpdbg_lexer.lo: /sddata/DEV/php/php-8.6.0co/sapi/phpdbg/phpdbg_parser.h
+
+/sddata/DEV/php/php-8.6.0co/sapi/phpdbg/phpdbg_lexer.c: /sddata/DEV/php/php-8.6.0co/sapi/phpdbg/phpdbg_lexer.l
+	@(cd $(top_srcdir); $(RE2C) $(RE2C_FLAGS) -cbdFo sapi/phpdbg/phpdbg_lexer.c sapi/phpdbg/phpdbg_lexer.l)
+
+/sddata/DEV/php/php-8.6.0co/sapi/phpdbg/phpdbg_parser.h: /sddata/DEV/php/php-8.6.0co/sapi/phpdbg/phpdbg_parser.c
+/sddata/DEV/php/php-8.6.0co/sapi/phpdbg/phpdbg_parser.c: /sddata/DEV/php/php-8.6.0co/sapi/phpdbg/phpdbg_parser.y
+	@$(YACC) $(YFLAGS) -v -d /sddata/DEV/php/php-8.6.0co/sapi/phpdbg/phpdbg_parser.y -o $@
+
+install-phpdbg: $(SAPI_PHPDBG_PATH)
+	@echo "Installing phpdbg binary:         $(INSTALL_ROOT)$(bindir)/"
+	@$(mkinstalldirs) $(INSTALL_ROOT)$(bindir)
+	@$(mkinstalldirs) $(INSTALL_ROOT)$(localstatedir)/log
+	@$(mkinstalldirs) $(INSTALL_ROOT)$(localstatedir)/run
+	@$(LIBTOOL) --mode=install $(INSTALL) -m 0755 $(SAPI_PHPDBG_PATH) $(INSTALL_ROOT)$(bindir)/$(program_prefix)phpdbg$(program_suffix)$(EXEEXT)
+	@echo "Installing phpdbg man page:       $(INSTALL_ROOT)$(mandir)/man1/"
+	@$(mkinstalldirs) $(INSTALL_ROOT)$(mandir)/man1
+	@$(INSTALL_DATA) sapi/phpdbg/phpdbg.1 $(INSTALL_ROOT)$(mandir)/man1/$(program_prefix)phpdbg$(program_suffix).1
+cgi: $(SAPI_CGI_PATH)
+
+$(SAPI_CGI_PATH): $(PHP_GLOBAL_OBJS) $(PHP_BINARY_OBJS) $(PHP_FASTCGI_OBJS) $(PHP_CGI_OBJS)
+	$(BUILD_CGI)
+
+install-cgi: $(SAPI_CGI_PATH)
+	@echo "Installing PHP CGI binary:        $(INSTALL_ROOT)$(bindir)/"
+	@$(mkinstalldirs) $(INSTALL_ROOT)$(bindir)
+	@$(LIBTOOL) --mode=install $(INSTALL) -m 0755 $(SAPI_CGI_PATH) $(INSTALL_ROOT)$(bindir)/$(program_prefix)php-cgi$(program_suffix)$(EXEEXT)
+	@echo "Installing PHP CGI man page:      $(INSTALL_ROOT)$(mandir)/man1/"
+	@$(mkinstalldirs) $(INSTALL_ROOT)$(mandir)/man1
+	@$(INSTALL_DATA) sapi/cgi/php-cgi.1 $(INSTALL_ROOT)$(mandir)/man1/$(program_prefix)php-cgi$(program_suffix).1
+ext/fileinfo/libmagic/apprentice.lo: /sddata/DEV/php/php-8.6.0co/ext/fileinfo/data_file.c
+/sddata/DEV/php/php-8.6.0co/ext/json/json_scanner.c /sddata/DEV/php/php-8.6.0co/ext/json/php_json_scanner_defs.h: /sddata/DEV/php/php-8.6.0co/ext/json/json_scanner.re /sddata/DEV/php/php-8.6.0co/ext/json/json_parser.tab.h
+	@$(RE2C) $(RE2C_FLAGS) -t /sddata/DEV/php/php-8.6.0co/ext/json/php_json_scanner_defs.h -bci -o /sddata/DEV/php/php-8.6.0co/ext/json/json_scanner.c /sddata/DEV/php/php-8.6.0co/ext/json/json_scanner.re
+
+/sddata/DEV/php/php-8.6.0co/ext/json/json_parser.tab.c /sddata/DEV/php/php-8.6.0co/ext/json/json_parser.tab.h: /sddata/DEV/php/php-8.6.0co/ext/json/json_parser.y
+	@$(YACC) $(YFLAGS) --defines -l /sddata/DEV/php/php-8.6.0co/ext/json/json_parser.y -o /sddata/DEV/php/php-8.6.0co/ext/json/json_parser.tab.c
+ext/opcache/jit/ir/minilua: /sddata/DEV/php/php-8.6.0co/ext/opcache/jit/ir/dynasm/minilua.c
+	$(BUILD_CC) /sddata/DEV/php/php-8.6.0co/ext/opcache/jit/ir/dynasm/minilua.c -lm -o $@
+
+ext/opcache/jit/ir/ir_emit_$(DASM_ARCH).h: /sddata/DEV/php/php-8.6.0co/ext/opcache/jit/ir/ir_$(DASM_ARCH).dasc /sddata/DEV/php/php-8.6.0co/ext/opcache/jit/ir/dynasm/*.lua ext/opcache/jit/ir/minilua
+	ext/opcache/jit/ir/minilua /sddata/DEV/php/php-8.6.0co/ext/opcache/jit/ir/dynasm/dynasm.lua  $(DASM_FLAGS) -o $@ /sddata/DEV/php/php-8.6.0co/ext/opcache/jit/ir/ir_$(DASM_ARCH).dasc
+
+ext/opcache/jit/ir/ir_emit.lo: \
+	/sddata/DEV/php/php-8.6.0co/ext/opcache/jit/ir/ir_emit.c ext/opcache/jit/ir/ir_emit_$(DASM_ARCH).h
+
+ext/opcache/jit/ir/gen_ir_fold_hash: /sddata/DEV/php/php-8.6.0co/ext/opcache/jit/ir/gen_ir_fold_hash.c /sddata/DEV/php/php-8.6.0co/ext/opcache/jit/ir/ir_strtab.c
+	$(BUILD_CC) -D${IR_TARGET} -DIR_PHP -DIR_PHP_MM=0 -o $@ /sddata/DEV/php/php-8.6.0co/ext/opcache/jit/ir/gen_ir_fold_hash.c
+
+ext/opcache/jit/ir/ir_fold_hash.h: ext/opcache/jit/ir/gen_ir_fold_hash /sddata/DEV/php/php-8.6.0co/ext/opcache/jit/ir/ir_fold.h /sddata/DEV/php/php-8.6.0co/ext/opcache/jit/ir/ir.h
+	ext/opcache/jit/ir/gen_ir_fold_hash < /sddata/DEV/php/php-8.6.0co/ext/opcache/jit/ir/ir_fold.h > ext/opcache/jit/ir/ir_fold_hash.h
+
+ext/opcache/jit/ir/ir.lo: \
+	ext/opcache/jit/ir/ir_fold_hash.h
+
+ext/opcache/jit/zend_jit.lo: \
+	/sddata/DEV/php/php-8.6.0co/ext/opcache/jit/zend_jit_helpers.c \
+	/sddata/DEV/php/php-8.6.0co/ext/opcache/jit/zend_jit_ir.c
+
+# For non-GNU make, jit/zend_jit.lo and ./jit/zend_jit.lo are considered distinct targets.
+# Use this workaround to allow building from inside ext/opcache.
+jit/zend_jit.lo: ext/opcache/jit/zend_jit.lo
+/sddata/DEV/php/php-8.6.0co/ext/pdo/pdo_sql_parser.c: /sddata/DEV/php/php-8.6.0co/ext/pdo/pdo_sql_parser.re
+	@(cd $(top_srcdir); \
+	if test -f ./pdo_sql_parser.re; then \
+		$(RE2C) $(RE2C_FLAGS) -o pdo_sql_parser.c pdo_sql_parser.re; \
+	else \
+		$(RE2C) $(RE2C_FLAGS) -o ext/pdo/pdo_sql_parser.c ext/pdo/pdo_sql_parser.re; \
+	fi)
+/sddata/DEV/php/php-8.6.0co/ext/pdo_mysql/mysql_sql_parser.c: /sddata/DEV/php/php-8.6.0co/ext/pdo_mysql/mysql_sql_parser.re
+	@(cd $(top_srcdir); \
+	if test -f ./mysql_sql_parser.re; then \
+		$(RE2C) $(RE2C_FLAGS) -o mysql_sql_parser.c mysql_sql_parser.re; \
+	else \
+		$(RE2C) $(RE2C_FLAGS) -o ext/pdo_mysql/mysql_sql_parser.c ext/pdo_mysql/mysql_sql_parser.re; \
+	fi)
+/sddata/DEV/php/php-8.6.0co/ext/pdo_sqlite/sqlite_sql_parser.c: /sddata/DEV/php/php-8.6.0co/ext/pdo_sqlite/sqlite_sql_parser.re
+	@(cd $(top_srcdir); \
+	if test -f ./sqlite_sql_parser.re; then \
+		$(RE2C) $(RE2C_FLAGS) -o sqlite_sql_parser.c sqlite_sql_parser.re; \
+	else \
+		$(RE2C) $(RE2C_FLAGS) -o ext/pdo_sqlite/sqlite_sql_parser.c ext/pdo_sqlite/sqlite_sql_parser.re; \
+	fi)
+/sddata/DEV/php/php-8.6.0co/ext/phar/phar_path_check.c: /sddata/DEV/php/php-8.6.0co/ext/phar/phar_path_check.re
+	@(cd $(top_srcdir); \
+	if test -f ./php_phar.h; then \
+		$(RE2C) $(RE2C_FLAGS) -b -o phar_path_check.c phar_path_check.re; \
+	else \
+		$(RE2C) $(RE2C_FLAGS) -b -o ext/phar/phar_path_check.c ext/phar/phar_path_check.re; \
+	fi)
+
+pharcmd: ext/phar/phar.php ext/phar/phar.phar
+
+PHP_PHARCMD_SETTINGS = -n -d 'open_basedir=' -d 'output_buffering=0' -d 'memory_limit=-1' -d phar.readonly=0
+PHP_PHARCMD_EXECUTABLE = ` \
+	if test -x "$(top_builddir)/$(SAPI_CLI_PATH)"; then \
+		$(top_srcdir)/build/shtool echo -n -- "$(top_builddir)/$(SAPI_CLI_PATH) -n"; \
+		if test "x$(PHP_MODULES)" != "x"; then \
+		$(top_srcdir)/build/shtool echo -n -- " -d extension_dir=$(top_builddir)/modules"; \
+		for i in bz2 zlib phar; do \
+			if test -f "$(top_builddir)/modules/$$i.la"; then \
+				. $(top_builddir)/modules/$$i.la; $(top_srcdir)/build/shtool echo -n -- " -d extension=$$dlname"; \
+			fi; \
+		done; \
+		fi; \
+	else \
+		$(top_srcdir)/build/shtool echo -n -- "$(PHP_EXECUTABLE)"; \
+	fi;`
+PHP_PHARCMD_BANG = `$(top_srcdir)/build/shtool echo -n -- "$(INSTALL_ROOT)$(bindir)/$(program_prefix)php$(program_suffix)$(EXEEXT)";`
+
+ext/phar/phar/phar.inc: /sddata/DEV/php/php-8.6.0co/ext/phar/phar/phar.inc
+	-@test -d ext/phar/phar || mkdir ext/phar/phar
+	-@test -f ext/phar/phar/phar.inc || cp /sddata/DEV/php/php-8.6.0co/ext/phar/phar/phar.inc ext/phar/phar/phar.inc
+
+TEST_PHP_EXECUTABLE = $(shell $(PHP_EXECUTABLE) -v 2>&1)
+TEST_PHP_EXECUTABLE_RES = $(shell echo "$(TEST_PHP_EXECUTABLE)" | grep -c 'Exec format error')
+
+ext/phar/phar.php: /sddata/DEV/php/php-8.6.0co/ext/phar/build_precommand.php /sddata/DEV/php/php-8.6.0co/ext/phar/phar/*.inc /sddata/DEV/php/php-8.6.0co/ext/phar/phar/*.php $(SAPI_CLI_PATH)
+	-@(echo "Generating phar.php"; \
+	if [ "$(TEST_PHP_EXECUTABLE_RES)" != 1 ]; then \
+		$(PHP_PHARCMD_EXECUTABLE) $(PHP_PHARCMD_SETTINGS) /sddata/DEV/php/php-8.6.0co/ext/phar/build_precommand.php > ext/phar/phar.php; \
+	else \
+		echo "Skipping phar.php generating during cross compilation"; \
+	fi)
+
+ext/phar/phar.phar: ext/phar/phar.php ext/phar/phar/phar.inc /sddata/DEV/php/php-8.6.0co/ext/phar/phar/*.inc /sddata/DEV/php/php-8.6.0co/ext/phar/phar/*.php $(SAPI_CLI_PATH)
+	-@(echo "Generating phar.phar"; \
+	if [ "$(TEST_PHP_EXECUTABLE_RES)" != 1 ]; then \
+		rm -f ext/phar/phar.phar; \
+		rm -f /sddata/DEV/php/php-8.6.0co/ext/phar/phar.phar; \
+		$(PHP_PHARCMD_EXECUTABLE) $(PHP_PHARCMD_SETTINGS) ext/phar/phar.php pack -f ext/phar/phar.phar -a pharcommand -c auto -p 0 -s /sddata/DEV/php/php-8.6.0co/ext/phar/phar/phar.php -h sha1 -b "$(PHP_PHARCMD_BANG)"  /sddata/DEV/php/php-8.6.0co/ext/phar/phar/; \
+		chmod +x ext/phar/phar.phar; \
+	else \
+		echo "Skipping phar.phar generating during cross compilation"; \
+	fi)
+
+install-pharcmd: pharcmd
+	@(if [ "$(TEST_PHP_EXECUTABLE_RES)" != 1 ]; then \
+		$(mkinstalldirs) $(INSTALL_ROOT)$(bindir); \
+		$(INSTALL) ext/phar/phar.phar $(INSTALL_ROOT)$(bindir)/$(program_prefix)phar$(program_suffix).phar; \
+		rm -f $(INSTALL_ROOT)$(bindir)/$(program_prefix)phar$(program_suffix); \
+		$(LN_S) -f $(program_prefix)phar$(program_suffix).phar $(INSTALL_ROOT)$(bindir)/$(program_prefix)phar$(program_suffix); \
+		$(mkinstalldirs) $(INSTALL_ROOT)$(mandir)/man1; \
+		$(INSTALL_DATA) ext/phar/phar.1 $(INSTALL_ROOT)$(mandir)/man1/$(program_prefix)phar$(program_suffix).1; \
+		$(INSTALL_DATA) ext/phar/phar.phar.1 $(INSTALL_ROOT)$(mandir)/man1/$(program_prefix)phar$(program_suffix).phar.1; \
+	else \
+		echo "Skipping install-pharcmd during cross compilation"; \
+	fi)
+/sddata/DEV/php/php-8.6.0co/ext/standard/var_unserializer.c: /sddata/DEV/php/php-8.6.0co/ext/standard/var_unserializer.re
+	@(cd $(top_srcdir); $(RE2C) $(RE2C_FLAGS) -b -o ext/standard/var_unserializer.c ext/standard/var_unserializer.re)
+
+/sddata/DEV/php/php-8.6.0co/ext/standard/url_scanner_ex.c: /sddata/DEV/php/php-8.6.0co/ext/standard/url_scanner_ex.re
+	@(cd $(top_srcdir); $(RE2C) $(RE2C_FLAGS) -b -o ext/standard/url_scanner_ex.c	ext/standard/url_scanner_ex.re)
+
+ext/standard/info.lo: ext/standard/../../main/build-defs.h
+
+ext/standard/basic_functions.lo: $(top_srcdir)/Zend/zend_language_parser.h
+$(top_srcdir)/ext/tokenizer/tokenizer_data.c: $(top_srcdir)/Zend/zend_language_parser.y
+	@if test ! -z "$(PHP)"; then \
+		$(PHP) /sddata/DEV/php/php-8.6.0co/ext/tokenizer/tokenizer_data_gen.php; \
+	fi;
+ext/tokenizer/tokenizer.lo: $(top_srcdir)/Zend/zend_language_parser.c $(top_srcdir)/Zend/zend_language_scanner.c
+#
+# Build environment install
+#
+
+phpincludedir = $(includedir)/php
+phpbuilddir = $(libdir)/build
+
+BUILD_FILES = \
+	scripts/phpize.m4 \
+	build/libtool.m4 \
+	build/ltmain.sh \
+	build/lt~obsolete.m4 \
+	build/ltoptions.m4 \
+	build/ltsugar.m4 \
+	build/ltversion.m4 \
+	build/ax_check_compile_flag.m4 \
+	build/ax_gcc_func_attribute.m4 \
+	build/php_cxx_compile_stdcxx.m4 \
+	build/pkg.m4 \
+	build/Makefile.global \
+	build/php.m4 \
+	build/gen_stub.php \
+	run-tests.php
+
+BUILD_FILES_EXEC = \
+	build/shtool \
+	build/config.guess \
+	build/config.sub
+
+bin_SCRIPTS = phpize php-config
+man_PAGES = phpize php-config
+
+install-build:
+	@echo "Installing build environment:     $(INSTALL_ROOT)$(phpbuilddir)/"
+	@$(mkinstalldirs) $(INSTALL_ROOT)$(phpbuilddir) $(INSTALL_ROOT)$(bindir) && \
+	(cd $(top_srcdir) && \
+	$(INSTALL) $(BUILD_FILES_EXEC) $(INSTALL_ROOT)$(phpbuilddir) && \
+	$(INSTALL_DATA) $(BUILD_FILES) $(INSTALL_ROOT)$(phpbuilddir))
+
+install-programs:
+	@echo "Installing helper programs:       $(INSTALL_ROOT)$(bindir)/"
+	@$(mkinstalldirs) $(INSTALL_ROOT)$(bindir)
+	@for prog in $(bin_SCRIPTS); do \
+		echo "  program: $(program_prefix)$${prog}$(program_suffix)"; \
+		$(INSTALL) -m 755 scripts/$${prog} $(INSTALL_ROOT)$(bindir)/$(program_prefix)$${prog}$(program_suffix); \
+	done
+	@echo "Installing man pages:             $(INSTALL_ROOT)$(mandir)/man1/"
+	@$(mkinstalldirs) $(INSTALL_ROOT)$(mandir)/man1
+	@for page in $(man_PAGES); do \
+		echo "  page: $(program_prefix)$${page}$(program_suffix).1"; \
+		$(INSTALL_DATA) scripts/man1/$${page}.1 $(INSTALL_ROOT)$(mandir)/man1/$(program_prefix)$${page}$(program_suffix).1; \
+	done
+#
+# Zend
+#
+
+Zend/zend_language_scanner.lo: /sddata/DEV/php/php-8.6.0co/Zend/zend_language_parser.h
+Zend/zend_ini_scanner.lo: /sddata/DEV/php/php-8.6.0co/Zend/zend_ini_parser.h
+
+/sddata/DEV/php/php-8.6.0co/Zend/zend_language_scanner.c /sddata/DEV/php/php-8.6.0co/Zend/zend_language_scanner_defs.h: /sddata/DEV/php/php-8.6.0co/Zend/zend_language_scanner.l
+	@(cd $(top_srcdir); $(RE2C) $(RE2C_FLAGS) --case-inverted -cbdFt Zend/zend_language_scanner_defs.h -oZend/zend_language_scanner.c Zend/zend_language_scanner.l)
+
+/sddata/DEV/php/php-8.6.0co/Zend/zend_language_parser.h: /sddata/DEV/php/php-8.6.0co/Zend/zend_language_parser.c
+/sddata/DEV/php/php-8.6.0co/Zend/zend_language_parser.c: /sddata/DEV/php/php-8.6.0co/Zend/zend_language_parser.y
+# Tweak zendparse to be exported through ZEND_API. This has to be revisited once
+# bison supports foreign skeletons and that bison version is used. Read
+# https://git.savannah.gnu.org/cgit/bison.git/tree/data/README.md for more.
+	@$(YACC) $(YFLAGS) -v -d /sddata/DEV/php/php-8.6.0co/Zend/zend_language_parser.y -o $@
+	@$(SED) -e 's,^int zendparse\(.*\),ZEND_API int zendparse\1,g' < $@ \
+	> $@.tmp && \
+	mv $@.tmp $@
+	@$(SED) -e 's,^int zendparse\(.*\),ZEND_API int zendparse\1,g' < /sddata/DEV/php/php-8.6.0co/Zend/zend_language_parser.h \
+	> /sddata/DEV/php/php-8.6.0co/Zend/zend_language_parser.h.tmp && \
+	mv /sddata/DEV/php/php-8.6.0co/Zend/zend_language_parser.h.tmp /sddata/DEV/php/php-8.6.0co/Zend/zend_language_parser.h
+
+/sddata/DEV/php/php-8.6.0co/Zend/zend_ini_parser.h: /sddata/DEV/php/php-8.6.0co/Zend/zend_ini_parser.c
+/sddata/DEV/php/php-8.6.0co/Zend/zend_ini_parser.c: /sddata/DEV/php/php-8.6.0co/Zend/zend_ini_parser.y
+	@$(YACC) $(YFLAGS) -v -d /sddata/DEV/php/php-8.6.0co/Zend/zend_ini_parser.y -o $@
+
+/sddata/DEV/php/php-8.6.0co/Zend/zend_ini_scanner.c: /sddata/DEV/php/php-8.6.0co/Zend/zend_ini_scanner.l
+	@(cd $(top_srcdir); $(RE2C) $(RE2C_FLAGS) --case-inverted -cbdFt Zend/zend_ini_scanner_defs.h -oZend/zend_ini_scanner.c Zend/zend_ini_scanner.l)
+
+# Use an intermediate target to indicate that zend_vm_gen.php produces both files
+# at the same time, rather than the same recipe applying for two different targets.
+# The "grouped targets" feature, which would solve this directly, is only available
+# since GNU Make 4.3.
+/sddata/DEV/php/php-8.6.0co/Zend/zend_vm_execute.h /sddata/DEV/php/php-8.6.0co/Zend/zend_vm_opcodes.c: vm.gen.intermediate ;
+.INTERMEDIATE: vm.gen.intermediate
+vm.gen.intermediate: /sddata/DEV/php/php-8.6.0co/Zend/zend_vm_def.h /sddata/DEV/php/php-8.6.0co/Zend/zend_vm_execute.skl /sddata/DEV/php/php-8.6.0co/Zend/zend_vm_gen.php
+	@if test ! -z "$(PHP)"; then \
+		$(PHP) /sddata/DEV/php/php-8.6.0co/Zend/zend_vm_gen.php; \
+	fi;
+
+Zend/zend_highlight.lo Zend/zend_compile.lo: /sddata/DEV/php/php-8.6.0co/Zend/zend_language_parser.h
+
+Zend/zend_execute.lo: /sddata/DEV/php/php-8.6.0co/Zend/zend_vm_execute.h /sddata/DEV/php/php-8.6.0co/Zend/zend_vm_opcodes.h

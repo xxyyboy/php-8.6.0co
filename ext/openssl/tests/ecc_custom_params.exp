@@ -1,0 +1,21 @@
+Testing openssl_pkey_new with ec curve_name
+object(OpenSSLAsymmetricKey)#%d (0) {
+}
+bool(true)
+Testing openssl_pkey_new with ec explicit parameters
+bool(true)
+bool(true)
+bool(true)
+Testing openssl_pkey_new with ec missing params 
+
+Warning: openssl_pkey_new(): Unknown elliptic curve (short) name invalid_curve_name in %s on line %d
+bool(false)
+
+Warning: openssl_pkey_new(): Missing params: curve_name in %s on line %d
+bool(false)
+
+Warning: openssl_pkey_new(): Missing params: curve_name or p, a, b, order in %s on line %d
+bool(false)
+
+Warning: openssl_pkey_new(): Missing params: generator or g_x and g_y in %s on line %d
+bool(false)

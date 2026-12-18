@@ -299,7 +299,7 @@ def verify_concurrency_config_guard(fpm):
             f"listen = 127.0.0.1:{reserve_port()}\n"
             "pm = static\n"
             "pm.max_children = 1\n"
-            "pm.max_coroutines = 3\n"
+            "pm.max_coroutines = 1001\n"
         )
         with open(config, "w", encoding="utf-8") as stream:
             stream.write(config_text)
@@ -311,10 +311,22 @@ def verify_concurrency_config_guard(fpm):
         )
         output = result.stdout + result.stderr
         if result.returncode == 0 or "pm.max_coroutines must not exceed" not in output:
-            raise AssertionError(f"pm.max_coroutines=3 was not rejected as above the request slot capacity: {output}")
+            raise AssertionError(f"pm.max_coroutines=1001 was not rejected as above the request slot capacity: {output}")
 
         with open(config, "w", encoding="utf-8") as stream:
-            stream.write(config_text.replace("pm.max_coroutines = 3", "pm.max_coroutines = 2"))
+            stream.write(config_text.replace("pm.max_coroutines = 1001", "pm.max_coroutines = 1000"))
+        result = subprocess.run(
+            [fpm, "-tt", "-R", "-y", config, "-c", os.devnull],
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        output = result.stdout + result.stderr
+        if result.returncode != 0 or "pm.max_coroutines = 1000" not in output:
+            raise AssertionError(f"pm.max_coroutines=1000 config was not accepted: {output}")
+
+        with open(config, "w", encoding="utf-8") as stream:
+            stream.write(config_text.replace("pm.max_coroutines = 1001", "pm.max_coroutines = 2"))
         result = subprocess.run(
             [fpm, "-tt", "-R", "-y", config, "-c", os.devnull],
             capture_output=True,
@@ -325,7 +337,7 @@ def verify_concurrency_config_guard(fpm):
         if result.returncode != 0 or "pm.max_coroutines = 2" not in output:
             raise AssertionError(f"pm.max_coroutines=2 config was not accepted: {output}")
 
-        zero_config = config_text.replace("pm.max_coroutines = 3", "pm.max_coroutines = 0")
+        zero_config = config_text.replace("pm.max_coroutines = 1001", "pm.max_coroutines = 0")
         with open(config, "w", encoding="utf-8") as stream:
             stream.write(zero_config)
         result = subprocess.run(
@@ -338,7 +350,7 @@ def verify_concurrency_config_guard(fpm):
         if result.returncode == 0 or "pm.max_coroutines must be a positive value" not in output:
             raise AssertionError(f"pm.max_coroutines=0 was not rejected as invalid: {output}")
 
-        baseline_config = config_text.replace("pm.max_coroutines = 3", "pm.max_coroutines = 1")
+        baseline_config = config_text.replace("pm.max_coroutines = 1001", "pm.max_coroutines = 1")
         with open(config, "w", encoding="utf-8") as stream:
             stream.write(baseline_config)
         result = subprocess.run(
@@ -3242,6 +3254,59 @@ def run_case(fpm, signal_target, max_requests=0, max_children=1, max_coroutines=
                     raise AssertionError(f"two 600ms requests did not overlap on one worker: elapsed={elapsed:.3f}s")
                 return
 
+            if signal_target in ("multi_active_overlap_many", "multi_active_overlap_limit"):
+                # pm.max_coroutines is no longer capped at 2: one worker must overlap as many requests as
+                # configured, and no more than that. Eight requests are sent together; with a limit of 4 they
+                # must finish in two waves, with a limit of 8 they must all overlap.
+                overlap_limit = 8 if signal_target == "multi_active_overlap_many" else 4
+                overlap_count = 8
+                overlap_ms = 600 if overlap_limit >= overlap_count else 500
+                overlap_clients = [client] + [connect_app(port, master) for _ in range(overlap_count - 1)]
+                started = time.monotonic()
+                try:
+                    for index, overlap_client in enumerate(overlap_clients):
+                        query = f"ms={overlap_ms}&multi_active={signal_target}-{index}"
+                        request_env = dict(env)
+                        request_env["QUERY_STRING"] = query
+                        request_env["REQUEST_URI"] = f"/sleep.php?{query}"
+                        overlap_client.sendall(build(script, query, request_env))
+                        overlap_client.shutdown(socket.SHUT_WR)
+                    finishes = []
+                    overlap_responses = []
+                    for overlap_client in overlap_clients:
+                        overlap_client.settimeout(15)
+                        overlap_responses.append(response_json(receive_stdout(overlap_client)))
+                        finishes.append(time.monotonic() - started)
+                finally:
+                    for extra_client in overlap_clients[1:]:
+                        extra_client.close()
+                elapsed = time.monotonic() - started
+                worker_pid = overlap_responses[0].get("pid")
+                for response in overlap_responses:
+                    if response.get("case") != "sleep":
+                        raise AssertionError(f"overlapping request failed under pm.max_coroutines={overlap_limit}: {response}")
+                    if response.get("pid") != worker_pid or worker_pid not in worker_pids(master.pid):
+                        raise AssertionError(f"requests were not all served by the same worker: {overlap_responses}")
+                first_wave = sum(1 for finish in finishes if finish < overlap_ms / 1000.0 * 1.6)
+                if overlap_limit >= overlap_count:
+                    # 8 x 600ms in under 1.1s needs at least five requests in flight at once.
+                    if elapsed >= 1.1:
+                        raise AssertionError(
+                            f"eight {overlap_ms}ms requests did not all overlap on one worker with pm.max_coroutines={overlap_limit}: elapsed={elapsed:.3f}s finishes={[round(f, 3) for f in finishes]}"
+                        )
+                else:
+                    # 8 x 500ms in under 1.9s rules out serial execution (4.0s); a second wave after 0.8s rules
+                    # out more than four requests in flight at once.
+                    if elapsed >= 1.9:
+                        raise AssertionError(
+                            f"eight {overlap_ms}ms requests were not overlapped in batches with pm.max_coroutines={overlap_limit}: elapsed={elapsed:.3f}s finishes={[round(f, 3) for f in finishes]}"
+                        )
+                    if not 1 <= first_wave <= overlap_limit:
+                        raise AssertionError(
+                            f"pm.max_coroutines={overlap_limit} did not bound one worker to that many overlapping requests: finishes={[round(f, 3) for f in finishes]}"
+                        )
+                return
+
             if signal_target == "outbound_then_accept":
                 second_client = connect_app(port, master)
                 followup_client = None
@@ -3497,12 +3562,20 @@ def main():
             print("FILTERED non-coroutine fastcgi_finish_request retains slot through PHP shutdown", flush=True)
 
     verify_concurrency_config_guard(fpm)
-    print("PASS pm.max_coroutines accepts 1 and 2, rejects 0 and values above the request slot capacity")
+    print("PASS pm.max_coroutines accepts 1, 2 and 1000, rejects 0 and 1001 (the 1000 request slot capacity)")
 
     if run_case(fpm, "multi_active_overlap", max_coroutines=2):
         print("PASS one worker overlaps two requests on separate connections (pm.max_coroutines=2)")
     else:
         print("FILTERED one worker overlaps two requests on separate connections (pm.max_coroutines=2)")
+    if run_case(fpm, "multi_active_overlap_many", max_coroutines=8):
+        print("PASS one worker overlaps eight requests on separate connections (pm.max_coroutines=8)")
+    else:
+        print("FILTERED one worker overlaps eight requests on separate connections (pm.max_coroutines=8)")
+    if run_case(fpm, "multi_active_overlap_limit", max_coroutines=4):
+        print("PASS one worker overlaps at most four requests and serves the other four in a second wave (pm.max_coroutines=4)")
+    else:
+        print("FILTERED one worker overlaps at most four requests and serves the other four in a second wave (pm.max_coroutines=4)")
 
     if run_case(fpm, "outbound_then_accept", max_coroutines=2):
         print("PASS an outbound socket in a request leaves the listener usable: next connection is served by the same worker")

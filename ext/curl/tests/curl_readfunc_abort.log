@@ -1,0 +1,7 @@
+
+---- EXPECTED OUTPUT
+No output expected, because transfer was aborted by read function.
+---- ACTUAL OUTPUT
+Hello World!
+Hello World!No output expected, because transfer was aborted by read function.
+---- FAILED

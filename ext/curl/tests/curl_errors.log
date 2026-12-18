@@ -1,0 +1,7 @@
+
+---- EXPECTED OUTPUT
+done
+---- ACTUAL OUTPUT
+wrong value: CURLE_SSL_PEER_CERTIFICATE is 51, expected 60
+done
+---- FAILED

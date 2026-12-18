@@ -1,0 +1,9 @@
+
+---- EXPECTED OUTPUT
+ValueError: The CURLOPT_READFUNCTION callback must return a string or CURL_READFUNC_ABORT or CURL_READFUNC_PAUSE
+string(29) "operation aborted by callback"
+---- ACTUAL OUTPUT
+array(0) {
+}
+string(0) ""
+---- FAILED

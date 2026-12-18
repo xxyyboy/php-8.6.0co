@@ -1,0 +1,14 @@
+--
+     int(0)
+     int(%d)
+     int(%d)
+015- int(0)
+016- string(1) "2"
+017- int(%d)
+018- int(%d)
+015+ 
+016+ Fatal error: Uncaught TypeError: openssl_pkey_get_details(): Argument #1 ($key) must be of type OpenSSLAsymmetricKey, false given in /sddata/DEV/php/php-8.6.0co/ext/openssl/tests/openssl_pkey_new_basic.php:92
+017+ Stack trace:
+018+ #0 /sddata/DEV/php/php-8.6.0co/ext/openssl/tests/openssl_pkey_new_basic.php(92): openssl_pkey_get_details(false)
+019+ #1 {main}
+020+   thrown in /sddata/DEV/php/php-8.6.0co/ext/openssl/tests/openssl_pkey_new_basic.php on line 92

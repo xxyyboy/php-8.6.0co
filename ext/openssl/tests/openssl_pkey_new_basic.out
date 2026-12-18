@@ -1,0 +1,20 @@
+int(0)
+int(0)
+int(0)
+int(0)
+int(0)
+int(0)
+int(0)
+int(0)
+
+int(0)
+int(0)
+int(0)
+int(20)
+int(128)
+
+Fatal error: Uncaught TypeError: openssl_pkey_get_details(): Argument #1 ($key) must be of type OpenSSLAsymmetricKey, false given in /sddata/DEV/php/php-8.6.0co/ext/openssl/tests/openssl_pkey_new_basic.php:92
+Stack trace:
+#0 /sddata/DEV/php/php-8.6.0co/ext/openssl/tests/openssl_pkey_new_basic.php(92): openssl_pkey_get_details(false)
+#1 {main}
+  thrown in /sddata/DEV/php/php-8.6.0co/ext/openssl/tests/openssl_pkey_new_basic.php on line 92

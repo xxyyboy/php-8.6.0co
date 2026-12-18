@@ -1,0 +1,68 @@
+# original source file: ext/pdo/tests/pdo_022.phpt
+001- The unexpected!
+001+ array(7) {
+002+   ["native_type"]=>
+003+   string(7) "integer"
+004+   ["pdo_type"]=>
+005+   int(1)
+006+   ["sqlite:decl_type"]=>
+007+   string(3) "INT"
+008+   ["flags"]=>
+009+   array(0) {
+010+   }
+011+   ["name"]=>
+012+   string(2) "id"
+013+   ["len"]=>
+014+   int(-1)
+015+   ["precision"]=>
+016+   int(0)
+017+ }
+018+ array(7) {
+019+   ["native_type"]=>
+020+   string(6) "string"
+021+   ["pdo_type"]=>
+022+   int(2)
+023+   ["sqlite:decl_type"]=>
+024+   string(11) "VARCHAR(10)"
+025+   ["flags"]=>
+026+   array(0) {
+027+   }
+028+   ["name"]=>
+029+   string(3) "val"
+030+   ["len"]=>
+031+   int(-1)
+032+   ["precision"]=>
+033+   int(0)
+034+ }
+035+ array(7) {
+036+   ["native_type"]=>
+037+   string(6) "string"
+038+   ["pdo_type"]=>
+039+   int(2)
+040+   ["sqlite:decl_type"]=>
+041+   string(11) "VARCHAR(16)"
+042+   ["flags"]=>
+043+   array(0) {
+044+   }
+045+   ["name"]=>
+046+   string(4) "val2"
+047+   ["len"]=>
+048+   int(-1)
+049+   ["precision"]=>
+050+   int(0)
+051+ }
+052+ array(6) {
+053+   ["native_type"]=>
+054+   string(7) "integer"
+055+   ["pdo_type"]=>
+056+   int(1)
+057+   ["flags"]=>
+058+   array(0) {
+059+   }
+060+   ["name"]=>
+061+   string(8) "count(*)"
+062+   ["len"]=>
+063+   int(-1)
+064+   ["precision"]=>
+065+   int(0)
+066+ }

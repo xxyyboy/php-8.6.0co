@@ -52,8 +52,12 @@ struct fpm_child_s {
 	unsigned long long trace_logged_key;
 #endif
 #ifdef PHP_COROUTINE
-	struct fpm_child_terminate_state_s terminate_states[FPM_SCOREBOARD_REQUEST_SLOTS];
-	struct fpm_child_slowlog_state_s slowlog_states[FPM_SCOREBOARD_REQUEST_SLOTS];
+	/* Per-request terminate and slowlog bookkeeping of this child, one entry per request slot of its pool
+	 * (request_slot_count, see fpm_scoreboard_request_slot_count()). Allocated with the child; selftests that
+	 * build a child on the stack point them at their own arrays. */
+	struct fpm_child_terminate_state_s *terminate_states;
+	struct fpm_child_slowlog_state_s *slowlog_states;
+	unsigned int request_slot_count;
 #endif
 	bool idle_kill;
 	bool postponed_free;

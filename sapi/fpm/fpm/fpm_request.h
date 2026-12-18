@@ -14,6 +14,9 @@ void fpm_request_accepting_for(fcgi_request *request);
 void fpm_request_connection_accepted(void);
 int fpm_request_connection_accepted_for(fcgi_request *request);
 int fpm_request_connection_accounting_has_failed(void);
+/* Give the worker's connection tracker room for active_slots active connections (plus idle keepalive margin).
+ * Call once, before the first connection is accepted; returns -1 on allocation failure. */
+int fpm_request_connections_prepare(unsigned int active_slots);
 /* start reading fastcgi request from very first byte */
 void fpm_request_reading_headers(void);
 void fpm_request_reading_headers_for(fcgi_request *request);

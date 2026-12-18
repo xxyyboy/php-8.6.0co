@@ -12,7 +12,7 @@
    +----------------------------------------------------------------------+
  */
 
-/* $Id$ */
+/* $Id: b216b904e9bdc3c07d038e35ad19aab60dd718e3 $ */
 
 /* incorporated from D.J.Bernstein's cdb-0.75 (http://cr.yp.to/cdb.html)*/
 

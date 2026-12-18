@@ -906,17 +906,17 @@ static int fpm_conf_process_all_pools(void)
 			return -1;
 		}
 
-		/* Each concurrent request needs its own keyed request slot (scoreboard, request context and
-		 * timeout state), so the per-worker concurrency limit cannot exceed that capacity. */
-		if (wp->config->pm_max_coroutines < 1) {
-			zlog(ZLOG_ALERT, "[pool %s] pm.max_coroutines must be a positive value", wp->config->name);
-			return -1;
-		}
-		if (wp->config->pm_max_coroutines > FPM_SCOREBOARD_REQUEST_SLOTS) {
-			zlog(ZLOG_ALERT, "[pool %s] pm.max_coroutines must not exceed %d; each concurrent request needs its own request slot",
-				wp->config->name, FPM_SCOREBOARD_REQUEST_SLOTS);
-			return -1;
-		}
+	/* Each concurrent request needs its own keyed request slot (scoreboard, request context and
+	 * timeout state). The slot count is allocated per pool from this value, bounded by FPM_MAX_COROUTINES. */
+	if (wp->config->pm_max_coroutines < 1) {
+		zlog(ZLOG_ALERT, "[pool %s] pm.max_coroutines must be a positive value", wp->config->name);
+		return -1;
+	}
+	if (wp->config->pm_max_coroutines > FPM_MAX_COROUTINES) {
+		zlog(ZLOG_ALERT, "[pool %s] pm.max_coroutines must not exceed %d; each concurrent request needs its own request slot",
+			wp->config->name, FPM_MAX_COROUTINES);
+		return -1;
+	}
 
 	#ifndef PHP_COROUTINE
 	if (wp->config->pm_max_coroutines > 1) {

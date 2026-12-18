@@ -1,0 +1,5 @@
+Test: read function throws exception
+Exception: read exception
+bool(true)
+Test: read function is null
+bool(true)

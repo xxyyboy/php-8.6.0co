@@ -23,6 +23,24 @@ static float fpm_scoreboard_tick;
 #endif
 
 
+/* Keyed request slots each worker of this pool gets. Every concurrent request occupies one, so a coroutine
+ * build needs pm.max_coroutines of them; the lower bound keeps small pools (and non-coroutine builds, where
+ * pm.max_coroutines has no effect) at the capacity they always had. */
+unsigned int fpm_scoreboard_request_slot_count(struct fpm_worker_pool_s *wp)
+{
+	unsigned int count = FPM_SCOREBOARD_REQUEST_SLOTS_MIN;
+
+#ifdef PHP_COROUTINE
+	if (wp && wp->config && (unsigned int) wp->config->pm_max_coroutines > count) {
+		count = (unsigned int) wp->config->pm_max_coroutines > FPM_MAX_COROUTINES
+			? FPM_MAX_COROUTINES : (unsigned int) wp->config->pm_max_coroutines;
+	}
+#else
+	(void) wp;
+#endif
+	return count;
+}
+
 int fpm_scoreboard_init_main(void)
 {
 	struct fpm_worker_pool_s *wp;
@@ -42,8 +60,10 @@ int fpm_scoreboard_init_main(void)
 
 
 	for (wp = fpm_worker_all_pools; wp; wp = wp->next) {
-		size_t scoreboard_procs_size, scoreboard_shm_size;
+		size_t scoreboard_procs_size, scoreboard_shm_size, request_slots_size;
 		size_t snapshot_stride = 0, snapshot_shm_size = 0;
+		unsigned int request_slot_count, i;
+		struct fpm_scoreboard_request_s *request_slots;
 		void *shm_mem;
 
 		if (wp->config->pm_max_children < 1) {
@@ -55,6 +75,8 @@ int fpm_scoreboard_init_main(void)
 			zlog(ZLOG_ERROR, "[pool %s] Unable to create scoreboard SHM because it already exists", wp->config->name);
 			return -1;
 		}
+
+		request_slot_count = fpm_scoreboard_request_slot_count(wp);
 
 		if (wp->config->request_slowlog_timeout > 0) {
 			long page_size = sysconf(_SC_PAGESIZE);
@@ -70,11 +92,11 @@ int fpm_scoreboard_init_main(void)
 			}
 			snapshot_rounded_size = sizeof(fpm_request_trace_snapshot) + page_size_bytes - 1;
 			snapshot_stride = (snapshot_rounded_size / page_size_bytes) * page_size_bytes;
-			if (!snapshot_stride || snapshot_stride > SIZE_MAX / FPM_SCOREBOARD_REQUEST_SLOTS) {
+			if (!snapshot_stride || snapshot_stride > SIZE_MAX / request_slot_count) {
 				zlog(ZLOG_ERROR, "[pool %s] slowlog per-request snapshot size overflow", wp->config->name);
 				return -1;
 			}
-			snapshot_rounded_size = snapshot_stride * FPM_SCOREBOARD_REQUEST_SLOTS;
+			snapshot_rounded_size = snapshot_stride * request_slot_count;
 			if ((size_t) wp->config->pm_max_children > SIZE_MAX / snapshot_rounded_size) {
 				zlog(ZLOG_ERROR, "[pool %s] slowlog snapshot sidecar size overflow", wp->config->name);
 				return -1;
@@ -86,11 +108,17 @@ int fpm_scoreboard_init_main(void)
 			return -1;
 		}
 		scoreboard_procs_size = sizeof(struct fpm_scoreboard_proc_s) * (size_t) wp->config->pm_max_children;
-		if (scoreboard_procs_size > SIZE_MAX - sizeof(struct fpm_scoreboard_s)) {
+		if ((size_t) wp->config->pm_max_children > SIZE_MAX / sizeof(struct fpm_scoreboard_request_s) / request_slot_count) {
+			zlog(ZLOG_ERROR, "[pool %s] scoreboard request slot allocation size overflow", wp->config->name);
+			return -1;
+		}
+		request_slots_size = sizeof(struct fpm_scoreboard_request_s) * request_slot_count * (size_t) wp->config->pm_max_children;
+		if (scoreboard_procs_size > SIZE_MAX - sizeof(struct fpm_scoreboard_s)
+			|| request_slots_size > SIZE_MAX - sizeof(struct fpm_scoreboard_s) - scoreboard_procs_size) {
 			zlog(ZLOG_ERROR, "[pool %s] scoreboard allocation size overflow", wp->config->name);
 			return -1;
 		}
-		scoreboard_shm_size = sizeof(struct fpm_scoreboard_s) + scoreboard_procs_size;
+		scoreboard_shm_size = sizeof(struct fpm_scoreboard_s) + scoreboard_procs_size + request_slots_size;
 		shm_mem = fpm_shm_alloc(scoreboard_shm_size);
 
 		if (!shm_mem) {
@@ -100,6 +128,13 @@ int fpm_scoreboard_init_main(void)
 		wp->scoreboard->pm = wp->config->pm;
 		wp->scoreboard->nprocs = wp->config->pm_max_children;
 		wp->scoreboard->trace_snapshot_stride = snapshot_stride;
+		wp->scoreboard->request_slot_count = request_slot_count;
+		/* The request slots follow the fixed-size proc headers so that procs[i] stays plain array indexing. */
+		request_slots = (struct fpm_scoreboard_request_s *) ((char *) wp->scoreboard->procs + scoreboard_procs_size);
+		for (i = 0; i < wp->scoreboard->nprocs; i++) {
+			wp->scoreboard->procs[i].request_slots = request_slots + (size_t) i * request_slot_count;
+			wp->scoreboard->procs[i].request_slot_count = request_slot_count;
+		}
 		if (snapshot_shm_size > 0) {
 			wp->scoreboard->trace_snapshots = fpm_shm_alloc(snapshot_shm_size);
 			if (!wp->scoreboard->trace_snapshots) {
@@ -375,7 +410,9 @@ struct fpm_scoreboard_s *fpm_scoreboard_copy(struct fpm_scoreboard_s *scoreboard
 {
 	struct fpm_scoreboard_s *scoreboard_copy;
 	struct fpm_scoreboard_proc_s *scoreboard_proc_p;
-	size_t scoreboard_size, scoreboard_nprocs_size;
+	struct fpm_scoreboard_request_s *request_slots_copy;
+	size_t scoreboard_size, scoreboard_nprocs_size, request_slots_size;
+	unsigned int request_slot_count;
 	int i;
 	void *mem;
 
@@ -383,11 +420,15 @@ struct fpm_scoreboard_s *fpm_scoreboard_copy(struct fpm_scoreboard_s *scoreboard
 		scoreboard = fpm_scoreboard_get();
 	}
 
+	/* The slot count is fixed when the scoreboard is created, so it can be read before taking the lock. */
+	request_slot_count = scoreboard ? scoreboard->request_slot_count : 0;
+
 	if (copy_procs) {
 		scoreboard_size = sizeof(struct fpm_scoreboard_s);
 		scoreboard_nprocs_size = sizeof(struct fpm_scoreboard_proc_s) * scoreboard->nprocs;
+		request_slots_size = sizeof(struct fpm_scoreboard_request_s) * request_slot_count * scoreboard->nprocs;
 
-		mem = malloc(scoreboard_size + scoreboard_nprocs_size);
+		mem = malloc(scoreboard_size + scoreboard_nprocs_size + request_slots_size);
 	} else {
 		mem = malloc(sizeof(struct fpm_scoreboard_s));
 	}
@@ -411,10 +452,16 @@ struct fpm_scoreboard_s *fpm_scoreboard_copy(struct fpm_scoreboard_s *scoreboard
 	if (copy_procs) {
 		mem += scoreboard_size;
 
+		/* The copy must not keep pointing at the live shared slots: readers of the copy would see them change. */
+		request_slots_copy = (struct fpm_scoreboard_request_s *) ((char *) mem + scoreboard_nprocs_size);
 		for (i = 0; i < scoreboard->nprocs; i++, mem += sizeof(struct fpm_scoreboard_proc_s)) {
 			scoreboard_proc_p = fpm_scoreboard_proc_acquire(scoreboard, i, FPM_SCOREBOARD_LOCK_HANG);
 			scoreboard_copy->procs[i] = *scoreboard_proc_p;
 			fpm_scoreboard_proc_release(scoreboard_proc_p);
+			memcpy(request_slots_copy + (size_t) i * request_slot_count,
+				scoreboard_proc_p->request_slots,
+				sizeof(struct fpm_scoreboard_request_s) * request_slot_count);
+			scoreboard_copy->procs[i].request_slots = request_slots_copy + (size_t) i * request_slot_count;
 		}
 	}
 
@@ -456,21 +503,24 @@ void fpm_scoreboard_proc_release(struct fpm_scoreboard_proc_s *proc) /* {{{ */
 
 void fpm_scoreboard_free(struct fpm_worker_pool_s *wp) /* {{{ */
 {
-	size_t scoreboard_procs_size;
+	size_t scoreboard_procs_size, request_slots_size;
 	struct fpm_scoreboard_s *scoreboard = wp->scoreboard;
+	unsigned int request_slot_count;
 
 	if (!scoreboard) {
 		zlog(ZLOG_ERROR, "**scoreboard is NULL");
 		return;
 	}
 
+	request_slot_count = fpm_scoreboard_request_slot_count(wp);
 	scoreboard_procs_size = sizeof(struct fpm_scoreboard_proc_s) * wp->config->pm_max_children;
+	request_slots_size = sizeof(struct fpm_scoreboard_request_s) * request_slot_count * wp->config->pm_max_children;
 
 	if (scoreboard->trace_snapshots) {
 		fpm_shm_free(scoreboard->trace_snapshots,
-			scoreboard->trace_snapshot_stride * FPM_SCOREBOARD_REQUEST_SLOTS * scoreboard->nprocs);
+			scoreboard->trace_snapshot_stride * request_slot_count * scoreboard->nprocs);
 	}
-	fpm_shm_free(scoreboard, sizeof(struct fpm_scoreboard_s) + scoreboard_procs_size);
+	fpm_shm_free(scoreboard, sizeof(struct fpm_scoreboard_s) + scoreboard_procs_size + request_slots_size);
 }
 /* }}} */
 
@@ -502,7 +552,7 @@ void fpm_scoreboard_trace_snapshot_child_trim(struct fpm_worker_pool_s *wp, int 
 	}
 
 	base = (char *) scoreboard->trace_snapshots;
-	keep_size = scoreboard->trace_snapshot_stride * FPM_SCOREBOARD_REQUEST_SLOTS;
+	keep_size = scoreboard->trace_snapshot_stride * scoreboard->request_slot_count;
 	keep_offset = (size_t) child_index * keep_size;
 	arena_size = keep_size * scoreboard->nprocs;
 	suffix_offset = keep_offset + keep_size;
@@ -527,7 +577,7 @@ void fpm_scoreboard_trace_snapshot_child_unmap(struct fpm_worker_pool_s *wp)
 		return;
 	}
 
-	arena_size = scoreboard->trace_snapshot_stride * FPM_SCOREBOARD_REQUEST_SLOTS * scoreboard->nprocs;
+	arena_size = scoreboard->trace_snapshot_stride * scoreboard->request_slot_count * scoreboard->nprocs;
 	if (!fpm_shm_free(scoreboard->trace_snapshots, arena_size)) {
 		zlog(ZLOG_WARNING, "[pool %s] unable to unmap inherited trace snapshot arena in status child", wp->config->name);
 	}
@@ -540,7 +590,7 @@ static void fpm_scoreboard_trace_snapshot_clear_slot_internal(
 	struct fpm_scoreboard_request_s *slot;
 	fpm_request_trace_snapshot *snapshot;
 
-	if (!proc || slot_index >= FPM_SCOREBOARD_REQUEST_SLOTS) {
+	if (!proc || !proc->request_slots || slot_index >= proc->request_slot_count) {
 		return;
 	}
 	slot = &proc->request_slots[slot_index];
@@ -571,10 +621,10 @@ void fpm_scoreboard_trace_snapshot_clear_for_key(struct fpm_scoreboard_proc_s *p
 {
 	unsigned int i;
 
-	if (!proc || !key) {
+	if (!proc || !key || !proc->request_slots) {
 		return;
 	}
-	for (i = 0; i < FPM_SCOREBOARD_REQUEST_SLOTS; i++) {
+	for (i = 0; i < proc->request_slot_count; i++) {
 		struct fpm_scoreboard_request_s *slot = &proc->request_slots[i];
 		if (slot->used && slot->key == key) {
 			fpm_scoreboard_trace_snapshot_clear_slot_internal(proc, i, 0, NULL);
@@ -587,10 +637,10 @@ void fpm_scoreboard_trace_snapshot_clear(struct fpm_scoreboard_proc_s *proc)
 {
 	unsigned int i;
 
-	if (!proc) {
+	if (!proc || !proc->request_slots) {
 		return;
 	}
-	for (i = 0; i < FPM_SCOREBOARD_REQUEST_SLOTS; i++) {
+	for (i = 0; i < proc->request_slot_count; i++) {
 		fpm_scoreboard_trace_snapshot_clear_slot_internal(proc, i, 0, NULL);
 	}
 }
@@ -599,6 +649,7 @@ void fpm_scoreboard_trace_snapshot_clear(struct fpm_scoreboard_proc_s *proc)
 unsigned int fpm_scoreboard_trace_snapshot_clear_fallback_selftest(void)
 {
 	struct fpm_scoreboard_proc_s proc = {0};
+	struct fpm_scoreboard_request_s proc_slots[FPM_SCOREBOARD_REQUEST_SLOTS_MIN] = {{0}};
 	long page_size = sysconf(_SC_PAGESIZE);
 	fpm_request_trace_snapshot *snapshot, *next_snapshot;
 	unsigned char *arena, *prefix_sentinel, *tail_sentinel = NULL, *next_slot;
@@ -615,10 +666,10 @@ unsigned int fpm_scoreboard_trace_snapshot_clear_fallback_selftest(void)
 	}
 	rounded_size = sizeof(*snapshot) + page_size_bytes - 1;
 	stride = (rounded_size / page_size_bytes) * page_size_bytes;
-	if (!stride || stride > SIZE_MAX / FPM_SCOREBOARD_REQUEST_SLOTS) {
+	if (!stride || stride > SIZE_MAX / FPM_SCOREBOARD_REQUEST_SLOTS_MIN) {
 		return 0;
 	}
-	group_size = stride * FPM_SCOREBOARD_REQUEST_SLOTS;
+	group_size = stride * FPM_SCOREBOARD_REQUEST_SLOTS_MIN;
 	if (page_size_bytes > (SIZE_MAX - group_size) / 2) {
 		return 0;
 	}
@@ -634,6 +685,8 @@ unsigned int fpm_scoreboard_trace_snapshot_clear_fallback_selftest(void)
 	next_snapshot = (fpm_request_trace_snapshot *) ((char *) snapshot + stride);
 	proc.trace_snapshot = snapshot;
 	proc.trace_snapshot_stride = stride;
+	proc.request_slots = proc_slots;
+	proc.request_slot_count = FPM_SCOREBOARD_REQUEST_SLOTS_MIN;
 	proc.request_slots[0].used = 1;
 	proc.request_slots[0].key = 77;
 	proc.request_slots[0].trace_snapshot_valid = 1;
@@ -700,6 +753,8 @@ void fpm_scoreboard_proc_free(struct fpm_child_s *child) /* {{{ */
 {
 	struct fpm_worker_pool_s *wp = child->wp;
 	struct fpm_scoreboard_s *scoreboard = wp->scoreboard;
+	struct fpm_scoreboard_request_s *request_slots;
+	unsigned int request_slot_count;
 	int child_index = child->scoreboard_i;
 
 	if (!scoreboard) {
@@ -712,7 +767,13 @@ void fpm_scoreboard_proc_free(struct fpm_child_s *child) /* {{{ */
 
 	if (scoreboard->procs[child_index].used > 0) {
 		fpm_scoreboard_trace_snapshot_clear(&scoreboard->procs[child_index]);
+		/* The slot pointer and count belong to the scoreboard slot, not to the child that used it. */
+		request_slots = scoreboard->procs[child_index].request_slots;
+		request_slot_count = scoreboard->procs[child_index].request_slot_count;
 		memset(&scoreboard->procs[child_index], 0, sizeof(struct fpm_scoreboard_proc_s));
+		scoreboard->procs[child_index].request_slots = request_slots;
+		scoreboard->procs[child_index].request_slot_count = request_slot_count;
+		memset(request_slots, 0, sizeof(struct fpm_scoreboard_request_s) * request_slot_count);
 	}
 
 	/* set this slot as free to avoid search on next alloc */
@@ -757,7 +818,7 @@ int fpm_scoreboard_proc_alloc(struct fpm_child_s *child) /* {{{ */
 	scoreboard->procs[i].trace_snapshot_stride = scoreboard->trace_snapshot_stride;
 	scoreboard->procs[i].trace_snapshot = scoreboard->trace_snapshots
 		? (fpm_request_trace_snapshot *) ((char *) scoreboard->trace_snapshots
-			+ (size_t) i * scoreboard->trace_snapshot_stride * FPM_SCOREBOARD_REQUEST_SLOTS)
+			+ (size_t) i * scoreboard->trace_snapshot_stride * scoreboard->request_slot_count)
 		: NULL;
 	child->scoreboard_i = i;
 

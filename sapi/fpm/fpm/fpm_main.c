@@ -1573,11 +1573,14 @@ static zend_module_entry cgi_module_entry = {
 
 #ifdef PHP_COROUTINE
 #define FPM_CORO_MAX_PENDING_CONNECTIONS 2
-/* Hard upper bound for concurrently active connections in one worker. It matches the number of keyed
- * request slots a worker can track (scoreboard, request context, timeout/slowlog/terminate state).
- * The effective limit is pm.max_coroutines (see fpm_coro_server.max_active). */
-#define FPM_CORO_MAX_ACTIVE_CONNECTIONS FPM_SCOREBOARD_REQUEST_SLOTS
-#define FPM_CORO_CONNECTION_SLOT_COUNT (FPM_CORO_MAX_PENDING_CONNECTIONS + FPM_CORO_MAX_ACTIVE_CONNECTIONS)
+/* Compile-time bound of a connection slot pool: pending transports plus as many active connections as the
+ * highest pm.max_coroutines allows. This is only the size of the embedded storage; a pool's real capacity is
+ * set at run time by fpm_coro_slot_pool_init() (2 pending + the pool's pm.max_coroutines active slots), so
+ * loops and bounds must use fpm_coro_slot_pool.slot_count / max_active, never these constants. */
+#define FPM_CORO_MAX_ACTIVE_CONNECTIONS_BOUND FPM_MAX_COROUTINES
+#define FPM_CORO_CONNECTION_SLOT_COUNT (FPM_CORO_MAX_PENDING_CONNECTIONS + FPM_CORO_MAX_ACTIVE_CONNECTIONS_BOUND)
+/* Active slots of the stack-built pools in selftests. */
+#define FPM_CORO_SELFTEST_MAX_ACTIVE FPM_SCOREBOARD_REQUEST_SLOTS_MIN
 #define FPM_CORO_MANAGEMENT_RECORD_YIELD_BUDGET 16
 #define FPM_CORO_KEEPALIVE_REQUEST_YIELD_BUDGET 16
 
@@ -1617,10 +1620,19 @@ typedef struct {
 
 typedef struct {
 	fpm_coro_connection_slot slots[FPM_CORO_CONNECTION_SLOT_COUNT];
+	unsigned int slot_count;   /* usable entries in slots[]: FPM_CORO_MAX_PENDING_CONNECTIONS + max_active */
+	unsigned int max_active;   /* pm.max_coroutines of the pool this pool serves */
 	unsigned int pending_count;
 	unsigned int active_count;
 	unsigned long next_sequence;
 } fpm_coro_slot_pool;
+
+static void fpm_coro_slot_pool_init(fpm_coro_slot_pool *pool, unsigned int max_active)
+{
+	memset(pool, 0, sizeof(*pool));
+	pool->max_active = max_active;
+	pool->slot_count = FPM_CORO_MAX_PENDING_CONNECTIONS + max_active;
+}
 
 static int fpm_coro_slot_enqueue(fpm_coro_slot_pool *pool, fpm_coro_slot_token *token);
 static int fpm_coro_slot_activate_next(fpm_coro_slot_pool *pool, fpm_coro_slot_token *token);
@@ -1778,7 +1790,7 @@ done:
 
 static unsigned int php_coro_fpm_selftest_slot_transport(void)
 {
-	fpm_coro_slot_pool pool = {0};
+	fpm_coro_slot_pool pool;
 	fpm_coro_slot_token token = {0}, stale_token;
 	fcgi_transport *transport = NULL, *expected_transport = NULL, *taken_transport = NULL;
 	struct sockaddr_in address = {0};
@@ -1786,6 +1798,7 @@ static unsigned int php_coro_fpm_selftest_slot_transport(void)
 	unsigned int result = 0;
 	int listener = -1, client = -1, flags;
 
+	fpm_coro_slot_pool_init(&pool, FPM_CORO_SELFTEST_MAX_ACTIVE);
 	listener = socket(AF_INET, SOCK_STREAM, 0);
 	if (listener < 0) {
 		goto done;
@@ -1949,9 +1962,10 @@ static void php_coro_selftest_worker(void *arg)
 static int php_coro_fpm_selftest(void)
 {
 	int checks = 0, fails = 0;
-	fpm_coro_slot_pool slot_pool = {0}, corrupt_slot_pool, sequence_pool = {0}, lifecycle_pool = {0};
+	fpm_coro_slot_pool slot_pool, corrupt_slot_pool, sequence_pool, lifecycle_pool;
 	fpm_coro_slot_token slot_a, slot_b, slot_c, slot_active, slot_second, corrupt_slot_token;
 	fpm_coro_slot_token sequence_a, sequence_b, sequence_c, sequence_active, lifecycle_token;
+	struct fpm_scoreboard_request_s trace_slots[FPM_SCOREBOARD_REQUEST_SLOTS_MIN] = {{0}};
 	struct fpm_scoreboard_proc_s trace_proc = {0};
 	fpm_request_trace_snapshot trace_snapshot = {0}, trace_copy = {0};
 	zend_function trace_leaf_function = {0}, trace_caller_function = {0};
@@ -1978,6 +1992,13 @@ static int php_coro_fpm_selftest(void)
 		fprintf(stderr, __VA_ARGS__); \
 		fprintf(stderr, "\n"); \
 	} while (0)
+
+	fpm_coro_slot_pool_init(&slot_pool, FPM_CORO_SELFTEST_MAX_ACTIVE);
+	fpm_coro_slot_pool_init(&corrupt_slot_pool, FPM_CORO_SELFTEST_MAX_ACTIVE);
+	fpm_coro_slot_pool_init(&sequence_pool, FPM_CORO_SELFTEST_MAX_ACTIVE);
+	fpm_coro_slot_pool_init(&lifecycle_pool, FPM_CORO_SELFTEST_MAX_ACTIVE);
+	trace_proc.request_slots = trace_slots;
+	trace_proc.request_slot_count = FPM_SCOREBOARD_REQUEST_SLOTS_MIN;
 
 	fprintf(stderr, "== php-fpm coroutine self-test (PHP_CORO_FPM_SELFTEST) ==\n");
 
@@ -2185,9 +2206,9 @@ static int php_coro_fpm_selftest(void)
 		"the FIFO head is the first connection promoted to an active slot");
 	SCHECK(fpm_coro_slot_activate_next(&slot_pool, &slot_second)
 		&& slot_second.index == slot_b.index && slot_second.generation == slot_b.generation
-		&& slot_pool.active_count == FPM_CORO_MAX_ACTIVE_CONNECTIONS && slot_pool.pending_count == 0
+		&& slot_pool.active_count == slot_pool.max_active && slot_pool.pending_count == 0
 		&& !fpm_coro_slot_activate_next(&slot_pool, &slot_c)
-		&& slot_pool.active_count == FPM_CORO_MAX_ACTIVE_CONNECTIONS,
+		&& slot_pool.active_count == slot_pool.max_active,
 		"pending connections are admitted in FIFO order up to the active slot capacity");
 	SCHECK(fpm_coro_slot_release(&slot_pool, slot_active)
 		&& slot_pool.active_count == 1 && slot_pool.slots[slot_second.index].state == FPM_CORO_SLOT_ACTIVE
@@ -2266,7 +2287,7 @@ static int php_coro_fpm_selftest(void)
 	SCHECK(slot_transport_checks & (1u << 7), "transport take remains available to recover ownership despite corrupt counters");
 	SCHECK(slot_transport_checks & (1u << 8), "slot release still fails closed after transport recovery from counter mismatch");
 
-	memset(&corrupt_slot_pool, 0, sizeof(corrupt_slot_pool));
+	fpm_coro_slot_pool_init(&corrupt_slot_pool, FPM_CORO_SELFTEST_MAX_ACTIVE);
 	corrupt_slot_pool.slots[0].state = FPM_CORO_SLOT_PENDING;
 	corrupt_slot_pool.slots[0].generation = 11;
 	corrupt_slot_pool.slots[0].sequence = 1;
@@ -2283,7 +2304,7 @@ static int php_coro_fpm_selftest(void)
 		&& corrupt_slot_pool.pending_count == 0,
 		"pending accounting can recover and release normally after restoring its invariant");
 
-	memset(&corrupt_slot_pool, 0, sizeof(corrupt_slot_pool));
+	fpm_coro_slot_pool_init(&corrupt_slot_pool, FPM_CORO_SELFTEST_MAX_ACTIVE);
 	corrupt_slot_pool.slots[0].state = FPM_CORO_SLOT_ACTIVE;
 	corrupt_slot_pool.slots[0].generation = 12;
 	corrupt_slot_pool.slots[0].sequence = 1;
@@ -2299,7 +2320,7 @@ static int php_coro_fpm_selftest(void)
 		&& corrupt_slot_pool.active_count == 0,
 		"active accounting can recover and release normally after restoring its invariant");
 
-	memset(&corrupt_slot_pool, 0, sizeof(corrupt_slot_pool));
+	fpm_coro_slot_pool_init(&corrupt_slot_pool, FPM_CORO_SELFTEST_MAX_ACTIVE);
 	corrupt_slot_pool.slots[0].state = (fpm_coro_slot_state) 99;
 	corrupt_slot_pool.slots[0].generation = 13;
 	corrupt_slot_token.generation = 13;
@@ -2310,7 +2331,7 @@ static int php_coro_fpm_selftest(void)
 	{
 		fpm_coro_connection_slot slot_before;
 		fpm_coro_slot_token token_before = { UINT_MAX, ULONG_MAX };
-		memset(&corrupt_slot_pool, 0, sizeof(corrupt_slot_pool));
+		fpm_coro_slot_pool_init(&corrupt_slot_pool, FPM_CORO_SELFTEST_MAX_ACTIVE);
 		corrupt_slot_pool.slots[0].sequence = 1;
 		corrupt_slot_pool.slots[0].transport = (fcgi_transport *) (void *) &corrupt_slot_pool;
 		corrupt_slot_pool.slots[0].request = (fcgi_request *) (void *) &corrupt_slot_pool;
@@ -2328,7 +2349,7 @@ static int php_coro_fpm_selftest(void)
 	{
 		fpm_coro_connection_slot slot_before;
 		fpm_coro_slot_token pending_token, output_token = { UINT_MAX, ULONG_MAX };
-		memset(&corrupt_slot_pool, 0, sizeof(corrupt_slot_pool));
+		fpm_coro_slot_pool_init(&corrupt_slot_pool, FPM_CORO_SELFTEST_MAX_ACTIVE);
 		if (fpm_coro_slot_enqueue(&corrupt_slot_pool, &pending_token)) {
 			corrupt_slot_pool.slots[pending_token.index].request = (fcgi_request *) (void *) &corrupt_slot_pool;
 			slot_before = corrupt_slot_pool.slots[pending_token.index];
@@ -2343,9 +2364,10 @@ static int php_coro_fpm_selftest(void)
 		}
 	}
 	{
-		fpm_coro_slot_pool multi_active_pool = {0}, multi_active_before;
+		fpm_coro_slot_pool multi_active_pool, multi_active_before;
 		fpm_coro_slot_token multi_active_output = { UINT_MAX, ULONG_MAX };
 		fpm_coro_slot_token output_before = multi_active_output;
+		fpm_coro_slot_pool_init(&multi_active_pool, FPM_CORO_SELFTEST_MAX_ACTIVE);
 		multi_active_pool.slots[0].state = FPM_CORO_SLOT_ACTIVE;
 		multi_active_pool.slots[0].generation = 1;
 		multi_active_pool.slots[1].state = FPM_CORO_SLOT_ACTIVE;
@@ -2361,8 +2383,39 @@ static int php_coro_fpm_selftest(void)
 			"slot pool rejects more active slots than the keyed request capacity without mutation");
 	}
 	{
-		fpm_coro_slot_pool corrupt_sequence_pool = {0}, sequence_before;
+		fpm_coro_slot_pool wide_pool;
+		fpm_coro_slot_token wide_tokens[FPM_MAX_COROUTINES > 8 ? 8 : FPM_MAX_COROUTINES], wide_output = { UINT_MAX, ULONG_MAX };
+		unsigned int wide_active = 0, wide_limit = sizeof(wide_tokens) / sizeof(wide_tokens[0]), wide_ok = 1, i;
+
+		fpm_coro_slot_pool_init(&wide_pool, wide_limit);
+		for (i = 0; i < wide_limit; i++) {
+			if (!fpm_coro_slot_enqueue(&wide_pool, &wide_tokens[i])
+				|| !fpm_coro_slot_activate_next(&wide_pool, &wide_tokens[i])
+				|| wide_pool.slots[wide_tokens[i].index].state != FPM_CORO_SLOT_ACTIVE
+				|| wide_pool.slots[wide_tokens[i].index].generation != wide_tokens[i].generation) {
+				wide_ok = 0;
+			}
+		}
+		if (fpm_coro_slot_enqueue(&wide_pool, &wide_output)) {
+			wide_active = wide_pool.active_count;
+			if (fpm_coro_slot_activate_next(&wide_pool, &wide_output)) {
+				wide_ok = 0;
+			}
+		}
+		SCHECK(wide_ok && wide_active == wide_limit && wide_pool.active_count == wide_limit
+			&& wide_pool.pending_count == 1 && wide_pool.slot_count == FPM_CORO_MAX_PENDING_CONNECTIONS + wide_limit
+			&& wide_pool.max_active == wide_limit,
+			"a slot pool sized by a larger pm.max_coroutines holds exactly that many active connections");
+		SCHECK(fpm_coro_slot_release(&wide_pool, wide_tokens[0])
+			&& fpm_coro_slot_activate_next(&wide_pool, &wide_output)
+			&& wide_output.index == wide_limit && wide_pool.active_count == wide_limit
+			&& wide_pool.pending_count == 0,
+			"releasing one of many active slots admits exactly one pending connection");
+	}
+	{
+		fpm_coro_slot_pool corrupt_sequence_pool, sequence_before;
 		fpm_coro_slot_token sequence_output = { UINT_MAX, ULONG_MAX };
+		fpm_coro_slot_pool_init(&corrupt_sequence_pool, FPM_CORO_SELFTEST_MAX_ACTIVE);
 		corrupt_sequence_pool.slots[0].state = FPM_CORO_SLOT_PENDING;
 		corrupt_sequence_pool.slots[0].generation = 1;
 		corrupt_sequence_pool.slots[0].sequence = 1;
@@ -2378,8 +2431,9 @@ static int php_coro_fpm_selftest(void)
 			"activation rejects duplicate pending FIFO sequences without mutation");
 	}
 	{
-		fpm_coro_slot_pool corrupt_sequence_pool = {0}, sequence_before;
+		fpm_coro_slot_pool corrupt_sequence_pool, sequence_before;
 		fpm_coro_slot_token sequence_output = { UINT_MAX, ULONG_MAX };
+		fpm_coro_slot_pool_init(&corrupt_sequence_pool, FPM_CORO_SELFTEST_MAX_ACTIVE);
 		corrupt_sequence_pool.slots[0].state = FPM_CORO_SLOT_PENDING;
 		corrupt_sequence_pool.slots[0].generation = 1;
 		corrupt_sequence_pool.slots[0].sequence = 2;
@@ -2392,8 +2446,9 @@ static int php_coro_fpm_selftest(void)
 			"activation rejects a pending FIFO sequence newer than its sequence cursor");
 	}
 	{
-		fpm_coro_slot_pool zero_generation_pool = {0}, pool_before;
+		fpm_coro_slot_pool zero_generation_pool, pool_before;
 		fpm_coro_slot_token generation_output = { UINT_MAX, ULONG_MAX };
+		fpm_coro_slot_pool_init(&zero_generation_pool, FPM_CORO_SELFTEST_MAX_ACTIVE);
 		zero_generation_pool.slots[0].state = FPM_CORO_SLOT_PENDING;
 		zero_generation_pool.slots[0].sequence = 1;
 		zero_generation_pool.pending_count = 1;
@@ -2405,8 +2460,9 @@ static int php_coro_fpm_selftest(void)
 			"activation rejects a pending slot with zero generation without mutation");
 	}
 	{
-		fpm_coro_slot_pool corrupt_active_pool = {0}, active_before;
+		fpm_coro_slot_pool corrupt_active_pool, active_before;
 		fpm_coro_slot_token active_output = { UINT_MAX, ULONG_MAX };
+		fpm_coro_slot_pool_init(&corrupt_active_pool, FPM_CORO_SELFTEST_MAX_ACTIVE);
 		corrupt_active_pool.slots[0].state = FPM_CORO_SLOT_ACTIVE;
 		corrupt_active_pool.slots[0].sequence = 1;
 		corrupt_active_pool.active_count = 1;
@@ -2418,8 +2474,9 @@ static int php_coro_fpm_selftest(void)
 			"enqueue rejects an ACTIVE slot with zero generation without mutation");
 	}
 	{
-		fpm_coro_slot_pool corrupt_active_pool = {0}, active_before;
+		fpm_coro_slot_pool corrupt_active_pool, active_before;
 		fpm_coro_slot_token active_output = { UINT_MAX, ULONG_MAX };
+		fpm_coro_slot_pool_init(&corrupt_active_pool, FPM_CORO_SELFTEST_MAX_ACTIVE);
 		corrupt_active_pool.slots[0].state = FPM_CORO_SLOT_ACTIVE;
 		corrupt_active_pool.slots[0].generation = 1;
 		corrupt_active_pool.active_count = 1;
@@ -2971,7 +3028,7 @@ static int fpm_coro_slot_counts_match(const fpm_coro_slot_pool *pool,
 	if (!pool) {
 		return 0;
 	}
-	for (i = 0; i < FPM_CORO_CONNECTION_SLOT_COUNT; i++) {
+	for (i = 0; i < pool->slot_count; i++) {
 		const fpm_coro_connection_slot *slot = &pool->slots[i];
 		switch (slot->state) {
 			case FPM_CORO_SLOT_FREE:
@@ -3006,7 +3063,7 @@ static int fpm_coro_slot_counts_match(const fpm_coro_slot_pool *pool,
 		}
 	}
 	if (pending != pool->pending_count || active != pool->active_count
-		|| active > FPM_CORO_MAX_ACTIVE_CONNECTIONS) {
+		|| active > pool->max_active || pool->slot_count > FPM_CORO_CONNECTION_SLOT_COUNT) {
 		return 0;
 	}
 	if (pending_count) {
@@ -3026,7 +3083,7 @@ static int fpm_coro_slot_rebase_pending_sequences(fpm_coro_slot_pool *pool)
 	if (!pool || pool->pending_count > FPM_CORO_MAX_PENDING_CONNECTIONS) {
 		return 0;
 	}
-	for (i = 0; i < FPM_CORO_CONNECTION_SLOT_COUNT; i++) {
+	for (i = 0; i < pool->slot_count; i++) {
 		if (pool->slots[i].state == FPM_CORO_SLOT_PENDING) {
 			if (!pool->slots[i].sequence || pending_count >= FPM_CORO_MAX_PENDING_CONNECTIONS) {
 				return 0;
@@ -3067,7 +3124,7 @@ static int fpm_coro_slot_enqueue(fpm_coro_slot_pool *pool, fpm_coro_slot_token *
 		|| pending_count >= FPM_CORO_MAX_PENDING_CONNECTIONS) {
 		return 0;
 	}
-	for (i = 0; i < FPM_CORO_CONNECTION_SLOT_COUNT; i++) {
+	for (i = 0; i < pool->slot_count; i++) {
 		fpm_coro_connection_slot *slot = &pool->slots[i];
 		if (slot->state == FPM_CORO_SLOT_FREE) {
 			if (pool->next_sequence == ULONG_MAX && !fpm_coro_slot_rebase_pending_sequences(pool)) {
@@ -3090,22 +3147,23 @@ static int fpm_coro_slot_enqueue(fpm_coro_slot_pool *pool, fpm_coro_slot_token *
 
 static int fpm_coro_slot_activate_next(fpm_coro_slot_pool *pool, fpm_coro_slot_token *token)
 {
-	unsigned int i, pending_count, active_count, oldest = FPM_CORO_CONNECTION_SLOT_COUNT;
+	unsigned int i, pending_count, active_count, oldest;
 	unsigned long sequence = 0;
 
 	if (!pool || !token || !fpm_coro_slot_counts_match(pool, &pending_count, &active_count)
-		|| active_count >= FPM_CORO_MAX_ACTIVE_CONNECTIONS || pending_count == 0) {
+		|| active_count >= pool->max_active || pending_count == 0) {
 		return 0;
 	}
-	for (i = 0; i < FPM_CORO_CONNECTION_SLOT_COUNT; i++) {
+	oldest = pool->slot_count;
+	for (i = 0; i < pool->slot_count; i++) {
 		fpm_coro_connection_slot *slot = &pool->slots[i];
 		if (slot->state == FPM_CORO_SLOT_PENDING
-			&& (oldest == FPM_CORO_CONNECTION_SLOT_COUNT || slot->sequence < sequence)) {
+			&& (oldest == pool->slot_count || slot->sequence < sequence)) {
 			oldest = i;
 			sequence = slot->sequence;
 		}
 	}
-	if (oldest == FPM_CORO_CONNECTION_SLOT_COUNT) {
+	if (oldest == pool->slot_count) {
 		return 0;
 	}
 	pool->slots[oldest].state = FPM_CORO_SLOT_ACTIVE;
@@ -3120,7 +3178,7 @@ static int fpm_coro_slot_set_transport(fpm_coro_slot_pool *pool, fpm_coro_slot_t
 {
 	fpm_coro_connection_slot *slot;
 
-	if (!pool || !transport || token.index >= FPM_CORO_CONNECTION_SLOT_COUNT
+	if (!pool || !transport || token.index >= pool->slot_count
 		|| !fpm_coro_slot_counts_match(pool, NULL, NULL)) {
 		return 0;
 	}
@@ -3137,7 +3195,7 @@ static fcgi_transport *fpm_coro_slot_take_transport(fpm_coro_slot_pool *pool, fp
 	fpm_coro_connection_slot *slot;
 	fcgi_transport *transport;
 
-	if (!pool || token.index >= FPM_CORO_CONNECTION_SLOT_COUNT) {
+	if (!pool || token.index >= pool->slot_count) {
 		return NULL;
 	}
 	slot = &pool->slots[token.index];
@@ -3155,7 +3213,7 @@ static int fpm_coro_slot_release(fpm_coro_slot_pool *pool, fpm_coro_slot_token t
 	fpm_coro_connection_slot *slot;
 	unsigned int pending_count, active_count;
 
-	if (!pool || token.index >= FPM_CORO_CONNECTION_SLOT_COUNT) {
+	if (!pool || token.index >= pool->slot_count) {
 		return 0;
 	}
 	slot = &pool->slots[token.index];
@@ -3193,12 +3251,12 @@ struct fpm_coro_server_s {
 	bool listener_watched;
 	bool cooperative_terminate;
 	fpm_coro_slot_pool connection_slots;
-	unsigned int max_active; /* pm.max_coroutines, clamped to FPM_CORO_MAX_ACTIVE_CONNECTIONS */
+	unsigned int max_active; /* pm.max_coroutines, clamped to FPM_CORO_MAX_ACTIVE_CONNECTIONS_BOUND */
 };
 
 static int fpm_coro_slot_is_active(const fpm_coro_slot_pool *pool, fpm_coro_slot_token token)
 {
-	if (!pool || token.index >= FPM_CORO_CONNECTION_SLOT_COUNT
+	if (!pool || token.index >= pool->slot_count
 		|| !fpm_coro_slot_counts_match(pool, NULL, NULL)) {
 		return 0;
 	}
@@ -3239,6 +3297,9 @@ static unsigned int fpm_coro_context_slot_selftest(void)
 	int sibling_rejected, sibling_payload_rejected, sibling_released;
 	unsigned int result = 0;
 
+	server.max_active = FPM_CORO_SELFTEST_MAX_ACTIVE;
+	fpm_coro_slot_pool_init(&server.connection_slots, server.max_active);
+
 	if (!fpm_coro_slot_enqueue(&server.connection_slots, &active_token)
 		|| !fpm_coro_slot_activate_next(&server.connection_slots, &active_token)) {
 		return 0;
@@ -3256,7 +3317,7 @@ static unsigned int fpm_coro_context_slot_selftest(void)
 		result |= 1u << 5;
 	}
 	fpm_coro_connection_context saved_context = slot->context;
-	slot->context.token.index = (active_token.index + 1) % FPM_CORO_CONNECTION_SLOT_COUNT;
+	slot->context.token.index = (active_token.index + 1) % server.connection_slots.slot_count;
 	if (!fpm_coro_slot_counts_match(&server.connection_slots, NULL, NULL)) {
 		result |= 1u << 6;
 	}
@@ -3290,7 +3351,7 @@ static unsigned int fpm_coro_context_slot_selftest(void)
 	wrong_generation_context = stale_context;
 	wrong_generation_context.token.generation++;
 	foreign_context = stale_context;
-	foreign_context.token.index = FPM_CORO_CONNECTION_SLOT_COUNT;
+	foreign_context.token.index = server.connection_slots.slot_count;
 	if (!fpm_coro_context_slot(&wrong_generation_context) && !fpm_coro_context_slot(&foreign_context)) {
 		result |= 1u << 1;
 	}
@@ -3429,7 +3490,7 @@ static void fpm_coro_drain_pending(fpm_coro_server *server)
 {
 	unsigned int i;
 
-	for (i = 0; i < FPM_CORO_CONNECTION_SLOT_COUNT; i++) {
+	for (i = 0; i < server->connection_slots.slot_count; i++) {
 		fpm_coro_connection_slot *slot = &server->connection_slots.slots[i];
 		if (slot->state == FPM_CORO_SLOT_PENDING) {
 			fpm_coro_slot_token token = { i, slot->generation };
@@ -3450,7 +3511,7 @@ static void fpm_coro_cleanup_connections(fpm_coro_server *server)
 	unsigned int i;
 
 	fpm_coro_drain_pending(server);
-	for (i = 0; i < FPM_CORO_CONNECTION_SLOT_COUNT; i++) {
+	for (i = 0; i < server->connection_slots.slot_count; i++) {
 		fpm_coro_connection_slot *slot = &server->connection_slots.slots[i];
 		fpm_coro_slot_token token = { i, slot->generation };
 
@@ -3945,7 +4006,7 @@ static void fpm_coro_trace_mailbox_poll(fpm_coro_server *server)
 	if (!php_coro_current_id() || !fpm_coro_slot_counts_match(pool, NULL, NULL)) {
 		return;
 	}
-	for (i = 0; i < FPM_CORO_CONNECTION_SLOT_COUNT; i++) {
+	for (i = 0; i < server->connection_slots.slot_count; i++) {
 		fpm_coro_connection_slot *slot = &pool->slots[i];
 		fcgi_request *request = slot->request;
 
@@ -3977,7 +4038,7 @@ static unsigned int fpm_coro_server_live_requests(fpm_coro_server *server)
 {
 	unsigned int count = 0, i;
 
-	for (i = 0; i < FPM_CORO_CONNECTION_SLOT_COUNT; i++) {
+	for (i = 0; i < server->connection_slots.slot_count; i++) {
 		fpm_coro_connection_slot *slot = &server->connection_slots.slots[i];
 
 		/* Same definition of an active request as fpm_coro_trace_mailbox_poll(): an idle keepalive
@@ -4009,7 +4070,7 @@ static void fpm_coro_shutdown_monitor(void *arg)
 		server->listener_watched = false;
 	}
 	fpm_coro_drain_pending(server);
-	for (i = 0; i < FPM_CORO_CONNECTION_SLOT_COUNT; i++) {
+	for (i = 0; i < server->connection_slots.slot_count; i++) {
 		fpm_coro_connection_slot *slot = &server->connection_slots.slots[i];
 
 		if (slot->state == FPM_CORO_SLOT_ACTIVE && slot->request && !slot->request_active
@@ -4341,10 +4402,14 @@ int main(int argc, char *argv[])
 		coro_server.cooperative_terminate = fpm_globals.request_terminate_timeout_cooperative;
 		coro_server.max_active = fpm_globals.max_coroutines > 0
 			? (unsigned int) fpm_globals.max_coroutines : 1;
-		if (coro_server.max_active > FPM_CORO_MAX_ACTIVE_CONNECTIONS) {
-			coro_server.max_active = FPM_CORO_MAX_ACTIVE_CONNECTIONS;
+		if (coro_server.max_active > FPM_CORO_MAX_ACTIVE_CONNECTIONS_BOUND) {
+			coro_server.max_active = FPM_CORO_MAX_ACTIVE_CONNECTIONS_BOUND;
 		}
-		if (UNEXPECTED(!php_coro_init(0))) {
+		fpm_coro_slot_pool_init(&coro_server.connection_slots, coro_server.max_active);
+		if (UNEXPECTED(fpm_request_connections_prepare(coro_server.max_active) != 0)) {
+			zlog(ZLOG_ERROR, "unable to allocate the FPM connection tracker for %u concurrent connections", coro_server.max_active);
+			exit_status = FPM_EXIT_SOFTWARE;
+		} else if (UNEXPECTED(!php_coro_init(0))) {
 			zlog(ZLOG_ERROR, "unable to initialize coroutine scheduler in FPM worker");
 			exit_status = FPM_EXIT_SOFTWARE;
 		} else {

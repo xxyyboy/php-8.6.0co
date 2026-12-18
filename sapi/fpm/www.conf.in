@@ -128,7 +128,10 @@ pm.max_children = 5
 
 ; Maximum concurrent PHP requests handled by one worker process (coroutine-enabled builds).
 ; Default Value: 1 (the traditional serial FPM behavior)
-; Each concurrent request needs its own request slot, so the highest accepted value is 2.
+; Accepted range: 1 to 1000. Each concurrent request needs its own request slot, so the pool's shared
+; memory grows with pm.max_children * pm.max_coroutines, and each running request holds a full PHP
+; request context. Only waits that go through the coroutine hook layer let another request run;
+; CPU-bound work delays every other request of the same worker.
 ; With more than one request running in a worker, request_terminate_timeout without
 ; request_terminate_timeout_cooperative terminates the whole worker, and the slowlog ptrace
 ; fallback for a request that never yields is deferred until a single request remains.

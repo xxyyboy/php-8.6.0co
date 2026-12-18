@@ -10,6 +10,10 @@
 
 #define FPM_CONF_MAX_PONG_LENGTH 64
 
+/* Highest accepted pm.max_coroutines. Each concurrent request occupies one keyed request slot, so a pool's
+ * shared memory grows with pm.max_children * pm.max_coroutines (see fpm_scoreboard_request_slot_count()). */
+#define FPM_MAX_COROUTINES 1000
+
 struct key_value_s;
 
 struct key_value_s {

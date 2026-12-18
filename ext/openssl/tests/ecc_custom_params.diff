@@ -1,0 +1,25 @@
+--
+     }
+     bool(true)
+     Testing openssl_pkey_new with ec explicit parameters
+006- bool(true)
+007- bool(true)
+008- bool(true)
+009- Testing openssl_pkey_new with ec missing params 
+     
+011- Warning: openssl_pkey_new(): Unknown elliptic curve (short) name invalid_curve_name in %s on line %d
+012- bool(false)
+013- 
+014- Warning: openssl_pkey_new(): Missing params: curve_name in %s on line %d
+015- bool(false)
+016- 
+017- Warning: openssl_pkey_new(): Missing params: curve_name or p, a, b, order in %s on line %d
+018- bool(false)
+019- 
+020- Warning: openssl_pkey_new(): Missing params: generator or g_x and g_y in %s on line %d
+021- bool(false)
+007+ Fatal error: Uncaught TypeError: openssl_pkey_get_details(): Argument #1 ($key) must be of type OpenSSLAsymmetricKey, false given in /sddata/DEV/php/php-8.6.0co/ext/openssl/tests/ecc_custom_params.php:41
+008+ Stack trace:
+009+ #0 /sddata/DEV/php/php-8.6.0co/ext/openssl/tests/ecc_custom_params.php(41): openssl_pkey_get_details(false)
+010+ #1 {main}
+011+   thrown in /sddata/DEV/php/php-8.6.0co/ext/openssl/tests/ecc_custom_params.php on line 41

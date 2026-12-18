@@ -20,7 +20,11 @@
 #define FPM_SCOREBOARD_LOCK_NOHANG 1
 
 #define FPM_SCOREBOARD_SPINLOCK_MAX_RETRIES 50000
-#define FPM_SCOREBOARD_REQUEST_SLOTS 2
+
+/* Lower bound for the keyed request slots a worker gets. A pool's real slot count comes from
+ * fpm_scoreboard_request_slot_count(): at least this many, and in coroutine builds at least
+ * pm.max_coroutines. Selftests that build a proc on the stack use this many local slots. */
+#define FPM_SCOREBOARD_REQUEST_SLOTS_MIN 2
 
 struct fpm_scoreboard_request_s {
 	int used;
@@ -85,7 +89,11 @@ struct fpm_scoreboard_proc_s {
 	size_t memory;
 	fpm_request_trace_snapshot *trace_snapshot;
 	size_t trace_snapshot_stride;
-	struct fpm_scoreboard_request_s request_slots[FPM_SCOREBOARD_REQUEST_SLOTS];
+	/* Keyed request slots of this worker, request_slot_count of them. They live in the pool's shared
+	 * memory right after procs[] (see fpm_scoreboard_init_main()), or in a caller-owned buffer for a
+	 * proc that is copied out (fpm_scoreboard_copy(), snapshots in fpm_request.c, selftests). */
+	struct fpm_scoreboard_request_s *request_slots;
+	unsigned int request_slot_count;
 };
 
 struct fpm_scoreboard_s {
@@ -113,8 +121,11 @@ struct fpm_scoreboard_s {
 	struct fpm_scoreboard_s *shared;
 	fpm_request_trace_snapshot *trace_snapshots;
 	size_t trace_snapshot_stride;
+	unsigned int request_slot_count;
 	struct fpm_scoreboard_proc_s procs[] ZEND_ELEMENT_COUNT(nprocs);
 };
+
+unsigned int fpm_scoreboard_request_slot_count(struct fpm_worker_pool_s *wp);
 
 int fpm_scoreboard_init_main(void);
 int fpm_scoreboard_init_child(struct fpm_worker_pool_s *wp);

@@ -1,0 +1,21 @@
+--
+         ["subjectKeyIdentifier"]=>
+         string(59) "DB:7E:40:72:BD:5C:35:85:EC:29:29:81:12:E8:62:68:6A:B7:3F:7D"
+         ["authorityKeyIdentifier"]=>
+142-     string(%d) "DB:7E:40:72:BD:5C:35:85:EC:29:29:81:12:E8:62:68:6A:B7:3F:7D"
+142+     string(66) "keyid:DB:7E:40:72:BD:5C:35:85:EC:29:29:81:12:E8:62:68:6A:B7:3F:7D
+143+ "
+         ["basicConstraints"]=>
+         string(7) "CA:TRUE"
+       }
+--
+         ["subjectKeyIdentifier"]=>
+         string(59) "DB:7E:40:72:BD:5C:35:85:EC:29:29:81:12:E8:62:68:6A:B7:3F:7D"
+         ["authorityKeyIdentifier"]=>
+292-     string(%d) "DB:7E:40:72:BD:5C:35:85:EC:29:29:81:12:E8:62:68:6A:B7:3F:7D"
+293+     string(66) "keyid:DB:7E:40:72:BD:5C:35:85:EC:29:29:81:12:E8:62:68:6A:B7:3F:7D
+294+ "
+         ["basicConstraints"]=>
+         string(7) "CA:TRUE"
+       }
+--

@@ -1,0 +1,17 @@
+*** Testing open_basedir configuration [linkinfo] ***
+bool(true)
+bool(true)
+bool(true)
+bool(true)
+bool(true)
+int(64801)
+int(64801)
+int(64801)
+int(64801)
+int(64801)
+
+Warning: symlink(): File exists in /sddata/DEV/php/php-8.6.0co/tests/security/open_basedir_linkinfo.php on line 24
+bool(false)
+int(64801)
+bool(true)
+*** Finished testing open_basedir configuration [linkinfo] ***

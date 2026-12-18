@@ -1,0 +1,8 @@
+--
+     string(40) "4b007901b765489abead49d926f721d065a429c1"
+     string(50) "3d2eec4fe41c849b80c8d83662c0e44a8b291a964cf2f07038"
+     string(32) "56fa6aa75548099dcc37d7f03425e0c3"
+006- string(32) "c5e478d59288c841aa530db6845c4c8d"
+006+ 
+007+ Warning: openssl_pbkdf2(): Unknown digest algorithm in /sddata/DEV/php/php-8.6.0co/ext/openssl/tests/openssl_pbkdf2_basic.php on line 15
+008+ string(0) ""

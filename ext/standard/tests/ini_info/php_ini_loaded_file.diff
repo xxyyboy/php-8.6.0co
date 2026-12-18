@@ -1,0 +1,4 @@
+001- bool\(false\)
+002- string\(\d+\) ".*[\/\\]loaded\.ini"
+001+ string(39) "/sddata/DEV/php/php-8.6.0co/tmp-php.ini"
+002+ string(66) "/sddata/DEV/php/php-8.6.0co/ext/standard/tests/ini_info/loaded.ini"

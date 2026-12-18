@@ -1,0 +1,30 @@
+#! /bin/sh
+#
+# Created by configure
+
+CFLAGS='-fPIE -O2' \
+LDFLAGS='-pie' \
+'/sddata/DEV/php/php-8.6.0co/configure' \
+'--prefix=/data/app/php86co' \
+'--enable-fpm' \
+'--enable-shared' \
+'--enable-static' \
+'--with-pdo_mysql' \
+'--enable-cli' \
+'--enable-sockets' \
+'--enable-dom' \
+'--enable-fileinfo' \
+'--enable-xml' \
+'--enable-calendar' \
+'--with-openssl' \
+'--enable-mbstring' \
+'--with-curl' \
+'--with-zlib' \
+'CURL_CFLAGS=-I/usr/include' \
+'CURL_LIBS=-L/sddata/DEV/php/build-deps/lib -lcurl' \
+'--enable-zts' \
+'--enable-coroutine' \
+'--enable-soap' \
+'--enable-ftp' \
+'PKG_CONFIG_PATH=/sddata/DEV/php/build-deps/pkgconfig:/lib64/pkgconfig' \
+"$@"

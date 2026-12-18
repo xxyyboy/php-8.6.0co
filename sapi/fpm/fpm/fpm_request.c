@@ -30,6 +30,9 @@
 #include "zlog.h"
 
 static bool fpm_request_scoreboard_idle = false;
+/* Entries of the built-in connection tracker: the request slot capacity a worker always had (2) plus one idle
+ * keepalive that no longer owns a slot. Selftests build trackers of this size on the stack. A coroutine worker
+ * with a larger pm.max_coroutines replaces the table through fpm_request_connections_prepare(). */
 #define FPM_REQUEST_CONNECTION_STATE_COUNT 3
 
 typedef struct {
@@ -39,12 +42,42 @@ typedef struct {
 	bool accounting_invalid;
 } fpm_request_connection_state;
 
-static fpm_request_connection_state fpm_request_connections[FPM_REQUEST_CONNECTION_STATE_COUNT];
+static fpm_request_connection_state fpm_request_connections_inline[FPM_REQUEST_CONNECTION_STATE_COUNT];
+static fpm_request_connection_state *fpm_request_connections = fpm_request_connections_inline;
+static unsigned int fpm_request_connection_state_count = FPM_REQUEST_CONNECTION_STATE_COUNT;
 static unsigned int fpm_request_busy_connection_count;
 static bool fpm_request_connection_accounting_failed;
 #ifdef ZEND_DEBUG
 static bool fpm_request_debug_fail_next_keepalive_accounting;
 #endif
+
+/* Capacity of a tracker: the worker's own table has its run-time size, a caller-supplied one (selftests) the
+ * built-in size. */
+static unsigned int fpm_request_connection_capacity(const fpm_request_connection_state *states)
+{
+	return states == fpm_request_connections ? fpm_request_connection_state_count : FPM_REQUEST_CONNECTION_STATE_COUNT;
+}
+
+int fpm_request_connections_prepare(unsigned int active_slots)
+{
+	fpm_request_connection_state *table;
+	unsigned int count;
+
+	if (active_slots > FPM_MAX_COROUTINES) {
+		return -1;
+	}
+	count = active_slots + 1 < FPM_REQUEST_CONNECTION_STATE_COUNT ? FPM_REQUEST_CONNECTION_STATE_COUNT : active_slots + 1;
+	if (count <= fpm_request_connection_state_count) {
+		return 0;
+	}
+	table = calloc(count, sizeof(*table));
+	if (!table) {
+		return -1;
+	}
+	fpm_request_connections = table;
+	fpm_request_connection_state_count = count;
+	return 0;
+}
 
 static void fpm_request_latch_connection_accounting_failure(void)
 {
@@ -77,7 +110,7 @@ static fpm_request_connection_state *fpm_request_connection_state_find(
 	if (!states || !request) {
 		return NULL;
 	}
-	for (i = 0; i < FPM_REQUEST_CONNECTION_STATE_COUNT; i++) {
+	for (i = 0; i < fpm_request_connection_capacity(states); i++) {
 		if (states[i].request == request) {
 			return &states[i];
 		}
@@ -94,7 +127,7 @@ static int fpm_request_connection_accounting_is_valid(
 	if (!valid) {
 		return 0;
 	}
-	for (i = 0; i < FPM_REQUEST_CONNECTION_STATE_COUNT; i++) {
+	for (i = 0; i < fpm_request_connection_capacity(states); i++) {
 		unsigned int j;
 		if (!states[i].request) {
 			if (states[i].busy || states[i].closed || states[i].accounting_invalid) {
@@ -108,7 +141,7 @@ static int fpm_request_connection_accounting_is_valid(
 		if (states[i].busy) {
 			observed_busy++;
 		}
-		for (j = i + 1; j < FPM_REQUEST_CONNECTION_STATE_COUNT; j++) {
+		for (j = i + 1; j < fpm_request_connection_capacity(states); j++) {
 			if (states[j].request == states[i].request) {
 				valid = 0;
 			}
@@ -118,7 +151,7 @@ static int fpm_request_connection_accounting_is_valid(
 		valid = 0;
 	}
 	if (!valid) {
-		for (i = 0; i < FPM_REQUEST_CONNECTION_STATE_COUNT; i++) {
+		for (i = 0; i < fpm_request_connection_capacity(states); i++) {
 			if (states[i].request) {
 				states[i].accounting_invalid = true;
 			}
@@ -158,7 +191,7 @@ static fpm_request_connection_state *fpm_request_connection_state_get(
 	if (state || !create || !request) {
 		return state;
 	}
-	for (i = 0; i < FPM_REQUEST_CONNECTION_STATE_COUNT; i++) {
+	for (i = 0; i < fpm_request_connection_capacity(states); i++) {
 		if (!states[i].request) {
 			states[i].request = request;
 			return &states[i];
@@ -347,11 +380,17 @@ unsigned int fpm_request_trace_grace_selftest(void)
 }
 #endif
 
-#define FPM_REQUEST_CONTEXT_COUNT FPM_SCOREBOARD_REQUEST_SLOTS
+/* Slot count of a stack-built proc in selftests. */
+#define FPM_REQUEST_SELFTEST_SLOTS FPM_SCOREBOARD_REQUEST_SLOTS_MIN
+/* "no slot" value for the unsigned slot indexes below. */
+#define FPM_REQUEST_SLOT_NONE UINT_MAX
+
 typedef struct {
 	fcgi_request *request;
 	unsigned long long key;
 	unsigned int slot;
+	/* Slot count of the proc this context was registered against; indexes below it are valid. */
+	unsigned int slot_count;
 	uint64_t owner_coroutine_id;
 	bool shutdown_complete;
 	bool admission_invalid;
@@ -369,8 +408,54 @@ typedef struct {
 #endif
 } fpm_request_context;
 
-static fpm_request_context fpm_request_contexts[FPM_REQUEST_CONTEXT_COUNT];
+/* One context per request slot of this worker's pool. The table is allocated on first use, with the slot
+ * count of the proc the first request registers against (fpm_request_context_register()). */
+static fpm_request_context *fpm_request_contexts;
+static unsigned int fpm_request_context_capacity;
 static unsigned long long fpm_request_next_key;
+
+/* Make sure the context table can hold `count` contexts. It is sized once per process; a later, larger
+ * request does not resize it (a worker only ever serves one pool). */
+static bool fpm_request_contexts_ensure(unsigned int count)
+{
+	fpm_request_context *table;
+
+	if (fpm_request_context_capacity) {
+		return fpm_request_context_capacity >= count;
+	}
+	if (count < FPM_REQUEST_SELFTEST_SLOTS) {
+		count = FPM_REQUEST_SELFTEST_SLOTS;
+	}
+	table = calloc(count, sizeof(*table));
+	if (!table) {
+		return false;
+	}
+	fpm_request_contexts = table;
+	fpm_request_context_capacity = count;
+	return true;
+}
+
+/* Give a proc that does not own shared request slots (selftests, copies) a caller-owned slot array. */
+#if ZEND_DEBUG
+static void fpm_request_proc_use_slots(struct fpm_scoreboard_proc_s *proc,
+	struct fpm_scoreboard_request_s *slots, unsigned int count)
+{
+	proc->request_slots = slots;
+	proc->request_slot_count = count;
+}
+
+/* Same for a child built on the stack (selftests): point its per-request state tables at caller-owned arrays. */
+static void fpm_request_child_use_local_states(struct fpm_child_s *child,
+	struct fpm_child_terminate_state_s *terminate_states, struct fpm_child_slowlog_state_s *slowlog_states,
+	unsigned int count)
+{
+	child->terminate_states = terminate_states;
+	child->slowlog_states = slowlog_states;
+	child->request_slot_count = count;
+	memset(terminate_states, 0, sizeof(*terminate_states) * count);
+	memset(slowlog_states, 0, sizeof(*slowlog_states) * count);
+}
+#endif
 
 static int fpm_request_allocate_generation_key(unsigned long long *counter, unsigned long long *key)
 {
@@ -390,7 +475,7 @@ static fpm_request_context *fpm_request_context_find(fcgi_request *request)
 	if (!request) {
 		return NULL;
 	}
-	for (i = 0; i < FPM_REQUEST_CONTEXT_COUNT; i++) {
+	for (i = 0; i < fpm_request_context_capacity; i++) {
 		if (fpm_request_contexts[i].request == request) {
 			return &fpm_request_contexts[i];
 		}
@@ -408,7 +493,7 @@ static fpm_request_context *fpm_request_context_find_owner(uint64_t owner_id)
 	if (!owner_id) {
 		return NULL;
 	}
-	for (i = 0; i < FPM_REQUEST_CONTEXT_COUNT; i++) {
+	for (i = 0; i < fpm_request_context_capacity; i++) {
 		if (fpm_request_contexts[i].request
 			&& fpm_request_contexts[i].owner_coroutine_id == owner_id
 			&& (fpm_request_contexts[i].trace_pending_key || fpm_request_contexts[i].terminate_pending_key)) {
@@ -469,10 +554,10 @@ static const struct fpm_scoreboard_request_s *fpm_request_trace_snapshot_slot(
 {
 	unsigned int i;
 
-	if (!proc || !key) {
+	if (!proc || !key || !proc->request_slots) {
 		return NULL;
 	}
-	for (i = 0; i < FPM_SCOREBOARD_REQUEST_SLOTS; i++) {
+	for (i = 0; i < proc->request_slot_count; i++) {
 		const struct fpm_scoreboard_request_s *slot = &proc->request_slots[i];
 		if (slot->used && slot->key == key) {
 			if (slot_index) {
@@ -488,10 +573,10 @@ static void fpm_request_trace_remote_context_clear_for_key(struct fpm_scoreboard
 {
 	unsigned int i;
 
-	if (!proc || !key) {
+	if (!proc || !key || !proc->request_slots) {
 		return;
 	}
-	for (i = 0; i < FPM_SCOREBOARD_REQUEST_SLOTS; i++) {
+	for (i = 0; i < proc->request_slot_count; i++) {
 		struct fpm_scoreboard_request_s *slot = &proc->request_slots[i];
 		if (slot->used && slot->key == key && slot->trace_remote_context_key == key) {
 			slot->trace_remote_context_key = 0;
@@ -507,10 +592,10 @@ static int fpm_request_trace_remote_context_copy_proc(const struct fpm_scoreboar
 {
 	unsigned int i;
 
-	if (!proc || !key || !remote_context) {
+	if (!proc || !key || !remote_context || !proc->request_slots) {
 		return 0;
 	}
-	for (i = 0; i < FPM_SCOREBOARD_REQUEST_SLOTS; i++) {
+	for (i = 0; i < proc->request_slot_count; i++) {
 		const struct fpm_scoreboard_request_s *slot = &proc->request_slots[i];
 		if (slot->used && slot->key == key && slot->request_stage == FPM_REQUEST_EXECUTING
 			&& slot->trace_remote_context_key == key
@@ -563,7 +648,7 @@ static int fpm_request_trace_snapshot_copy_context(const fpm_request_context *co
 	const struct fpm_scoreboard_request_s *slot;
 
 	if (!context || !context->request || !proc || !key || context->key != key
-		|| context->slot >= FPM_SCOREBOARD_REQUEST_SLOTS) {
+		|| !proc->request_slots || context->slot >= proc->request_slot_count) {
 		return 0;
 	}
 	slot = &proc->request_slots[context->slot];
@@ -575,11 +660,12 @@ static int fpm_request_trace_snapshot_copy_context(const fpm_request_context *co
 
 static fpm_request_context *fpm_request_context_register(fcgi_request *request, struct fpm_scoreboard_proc_s *proc)
 {
-	unsigned int i, slot_index = FPM_SCOREBOARD_REQUEST_SLOTS;
+	unsigned int i, slot_index = FPM_REQUEST_SLOT_NONE;
 	unsigned long long key;
 	fpm_request_context *context = fpm_request_context_find(request);
 
-	if (!request || !proc) {
+	if (!request || !proc || !proc->request_slots || !proc->request_slot_count
+		|| !fpm_request_contexts_ensure(proc->request_slot_count)) {
 		return NULL;
 	}
 	if (context) {
@@ -587,7 +673,7 @@ static fpm_request_context *fpm_request_context_register(fcgi_request *request, 
 		return NULL;
 	}
 	if (!context) {
-		for (i = 0; i < FPM_REQUEST_CONTEXT_COUNT; i++) {
+		for (i = 0; i < fpm_request_context_capacity; i++) {
 			if (!fpm_request_contexts[i].request) {
 				context = &fpm_request_contexts[i];
 				break;
@@ -597,19 +683,20 @@ static fpm_request_context *fpm_request_context_register(fcgi_request *request, 
 	if (!context) {
 		return NULL;
 	}
-	for (i = 0; i < FPM_SCOREBOARD_REQUEST_SLOTS; i++) {
+	for (i = 0; i < proc->request_slot_count; i++) {
 		if (!proc->request_slots[i].used) {
 			slot_index = i;
 			break;
 		}
 	}
-	if (slot_index == FPM_SCOREBOARD_REQUEST_SLOTS
+	if (slot_index == FPM_REQUEST_SLOT_NONE
 		|| !fpm_request_allocate_generation_key(&fpm_request_next_key, &key)) {
 		return NULL;
 	}
 	context->request = request;
 	context->key = key;
 	context->slot = slot_index;
+	context->slot_count = proc->request_slot_count;
 	context->shutdown_complete = false;
 	context->admission_invalid = false;
 #ifdef PHP_COROUTINE
@@ -634,7 +721,7 @@ static fpm_request_context *fpm_request_context_register(fcgi_request *request, 
 static int fpm_request_context_slot_matches(const fpm_request_context *context,
 	const struct fpm_scoreboard_request_s *slot)
 {
-	return context && context->key && context->slot < FPM_SCOREBOARD_REQUEST_SLOTS
+	return context && context->key && context->slot < context->slot_count
 		&& slot && slot->used && slot->key == context->key;
 }
 
@@ -643,7 +730,7 @@ static struct fpm_scoreboard_request_s *fpm_request_context_slot(fcgi_request *r
 	fpm_request_context *context = fpm_request_context_find(request);
 	struct fpm_scoreboard_request_s *slot;
 
-	if (!context || !proc || context->slot >= FPM_SCOREBOARD_REQUEST_SLOTS) {
+	if (!context || !proc || !proc->request_slots || context->slot >= proc->request_slot_count) {
 		return NULL;
 	}
 	slot = &proc->request_slots[context->slot];
@@ -673,7 +760,10 @@ static void fpm_request_cpu_invalidate_slots(struct fpm_scoreboard_proc_s *proc)
 {
 	unsigned int i;
 
-	for (i = 0; i < FPM_SCOREBOARD_REQUEST_SLOTS; i++) {
+	if (!proc || !proc->request_slots) {
+		return;
+	}
+	for (i = 0; i < proc->request_slot_count; i++) {
 		if (proc->request_slots[i].used) {
 			proc->request_slots[i].request_cpu_eligible = 0;
 			proc->request_slots[i].request_cpu_valid = 0;
@@ -689,7 +779,7 @@ static void fpm_request_cpu_slot_begin(struct fpm_scoreboard_proc_s *proc,
 	if (!proc || !slot || !cpu || !key || !slot->used || slot->key != key) {
 		return;
 	}
-	for (i = 0; i < FPM_SCOREBOARD_REQUEST_SLOTS; i++) {
+	for (i = 0; i < proc->request_slot_count; i++) {
 		if (proc->request_slots[i].used) {
 			used++;
 		}
@@ -806,7 +896,7 @@ static int fpm_request_context_owner_is_current_for(fcgi_request *request,
 #endif
 	if (context) {
 		struct fpm_scoreboard_proc_s *proc = fpm_scoreboard_proc_acquire(NULL, -1, 0);
-		int slot_matches = proc && context->slot < FPM_SCOREBOARD_REQUEST_SLOTS
+		int slot_matches = proc && proc->request_slots && context->slot < proc->request_slot_count
 			&& fpm_request_context_slot_matches(context, &proc->request_slots[context->slot]);
 		if (proc) {
 			fpm_scoreboard_proc_release(proc);
@@ -843,7 +933,7 @@ static void fpm_request_context_remove(fcgi_request *request, struct fpm_scorebo
 	if (proc) {
 		fpm_request_trace_snapshot_clear_for_key(proc, context->key);
 		fpm_request_trace_remote_context_clear_for_key(proc, context->key);
-		if (context->slot < FPM_SCOREBOARD_REQUEST_SLOTS
+		if (proc->request_slots && context->slot < proc->request_slot_count
 			&& proc->request_slots[context->slot].used && proc->request_slots[context->slot].key == context->key) {
 			memset(&proc->request_slots[context->slot], 0, sizeof(proc->request_slots[context->slot]));
 		}
@@ -974,7 +1064,7 @@ static int fpm_request_clear_proc_request_info_if_unoccupied(struct fpm_scoreboa
 	if (!proc) {
 		return 0;
 	}
-	for (i = 0; i < FPM_SCOREBOARD_REQUEST_SLOTS; i++) {
+	for (i = 0; proc->request_slots && i < proc->request_slot_count; i++) {
 		if (proc->request_slots[i].used) {
 			return 0;
 		}
@@ -994,7 +1084,7 @@ static void fpm_request_sync_proc_stage_from_slots(struct fpm_scoreboard_proc_s 
 	struct fpm_scoreboard_request_s *selected = NULL;
 	unsigned int i, used = 0;
 
-	for (i = 0; i < FPM_SCOREBOARD_REQUEST_SLOTS; i++) {
+	for (i = 0; proc->request_slots && i < proc->request_slot_count; i++) {
 		if (proc->request_slots[i].used) {
 			selected = &proc->request_slots[i];
 			used++;
@@ -1030,6 +1120,8 @@ unsigned int fpm_request_stage_name_selftest(void)
 unsigned int fpm_request_proc_stage_selftest(void)
 {
 	struct fpm_scoreboard_proc_s proc = {0};
+	struct fpm_scoreboard_request_s proc_slots[FPM_REQUEST_SELFTEST_SLOTS] = {{0}};
+	fpm_request_proc_use_slots(&proc, proc_slots, FPM_REQUEST_SELFTEST_SLOTS);
 	unsigned int result = 0;
 
 	fpm_request_sync_proc_stage_from_slots(&proc, FPM_REQUEST_ACCEPTING);
@@ -1091,6 +1183,8 @@ unsigned int fpm_request_proc_stage_selftest(void)
 unsigned int fpm_request_cpu_slot_selftest(void)
 {
 	struct fpm_scoreboard_proc_s proc = {0};
+	struct fpm_scoreboard_request_s proc_slots[FPM_REQUEST_SELFTEST_SLOTS] = {{0}};
+	fpm_request_proc_use_slots(&proc, proc_slots, FPM_REQUEST_SELFTEST_SLOTS);
 	struct fpm_scoreboard_request_s *slot;
 	struct tms cpu_start = {0}, cpu_end = {0};
 	unsigned int result = 0;
@@ -1813,7 +1907,7 @@ int fpm_request_debug_corrupt_slot_key_for(fcgi_request *request)
 	if (!proc) {
 		return 0;
 	}
-	slot = context->slot < FPM_SCOREBOARD_REQUEST_SLOTS ? &proc->request_slots[context->slot] : NULL;
+	slot = proc->request_slots && context->slot < proc->request_slot_count ? &proc->request_slots[context->slot] : NULL;
 	if (!slot || !slot->used || slot->key != context->key) {
 		fpm_scoreboard_proc_release(proc);
 		return 0;
@@ -1884,10 +1978,10 @@ static int fpm_request_trace_pending_publish_slot(struct fpm_scoreboard_proc_s *
 	unsigned int i, matches = 0;
 	struct fpm_scoreboard_request_s *selected = NULL;
 
-	if (!proc || !key) {
+	if (!proc || !key || !proc->request_slots) {
 		return 0;
 	}
-	for (i = 0; i < FPM_SCOREBOARD_REQUEST_SLOTS; i++) {
+	for (i = 0; i < proc->request_slot_count; i++) {
 		struct fpm_scoreboard_request_s *slot = &proc->request_slots[i];
 		if (slot->used && slot->key == key) {
 			matches++;
@@ -1906,10 +2000,10 @@ static int fpm_request_trace_pending_publish_slot(struct fpm_scoreboard_proc_s *
 static int fpm_request_trace_pending_clear_slot(struct fpm_scoreboard_proc_s *proc, unsigned long long key)
 {
 	unsigned int i;
-	if (!proc || !key) {
+	if (!proc || !key || !proc->request_slots) {
 		return 0;
 	}
-	for (i = 0; i < FPM_SCOREBOARD_REQUEST_SLOTS; i++) {
+	for (i = 0; i < proc->request_slot_count; i++) {
 		struct fpm_scoreboard_request_s *slot = &proc->request_slots[i];
 		if (slot->used && slot->key == key && slot->trace_pending_key == key) {
 			slot->trace_pending = 0;
@@ -1942,10 +2036,10 @@ static int fpm_request_terminate_pending_publish_slot(struct fpm_scoreboard_proc
 	unsigned int i, matches = 0;
 	struct fpm_scoreboard_request_s *selected = NULL;
 
-	if (!proc || !key) {
+	if (!proc || !key || !proc->request_slots) {
 		return 0;
 	}
-	for (i = 0; i < FPM_SCOREBOARD_REQUEST_SLOTS; i++) {
+	for (i = 0; i < proc->request_slot_count; i++) {
 		struct fpm_scoreboard_request_s *slot = &proc->request_slots[i];
 		if (slot->used && slot->key == key) {
 			matches++;
@@ -1982,10 +2076,10 @@ static int fpm_request_terminate_pending_slot_clear(struct fpm_scoreboard_proc_s
 {
 	unsigned int i;
 
-	if (!proc || !key) {
+	if (!proc || !key || !proc->request_slots) {
 		return 0;
 	}
-	for (i = 0; i < FPM_SCOREBOARD_REQUEST_SLOTS; i++) {
+	for (i = 0; i < proc->request_slot_count; i++) {
 		struct fpm_scoreboard_request_s *slot = &proc->request_slots[i];
 		if (slot->used && slot->key == key && slot->terminate_pending_key == key) {
 			slot->terminate_pending = 0;
@@ -2014,10 +2108,10 @@ static unsigned int fpm_request_pending_mailbox_peek_slot(
 	unsigned int matches = 0;
 	unsigned int i;
 
-	if (!proc || !key) {
+	if (!proc || !key || !proc->request_slots) {
 		return 0;
 	}
-	for (i = 0; i < FPM_SCOREBOARD_REQUEST_SLOTS; i++) {
+	for (i = 0; i < proc->request_slot_count; i++) {
 		const struct fpm_scoreboard_request_s *slot = &proc->request_slots[i];
 		if (slot->used && slot->key == key) {
 			selected = slot;
@@ -2038,8 +2132,14 @@ unsigned int fpm_request_trace_pending_selftest(void)
 {
 	struct fpm_scoreboard_proc_s proc = {0};
 	struct fpm_scoreboard_proc_s peek_proc = {0};
-	struct fpm_scoreboard_request_s *slot = &proc.request_slots[0];
+	struct fpm_scoreboard_request_s proc_slots[FPM_REQUEST_SELFTEST_SLOTS] = {{0}};
+	struct fpm_scoreboard_request_s peek_slots[FPM_REQUEST_SELFTEST_SLOTS] = {{0}};
+	struct fpm_scoreboard_request_s *slot;
 	unsigned int result = 0, peek_before;
+
+	fpm_request_proc_use_slots(&proc, proc_slots, FPM_REQUEST_SELFTEST_SLOTS);
+	fpm_request_proc_use_slots(&peek_proc, peek_slots, FPM_REQUEST_SELFTEST_SLOTS);
+	slot = &proc.request_slots[0];
 
 	slot->used = 1;
 	slot->key = 41;
@@ -2690,12 +2790,13 @@ unsigned int fpm_request_context_owner_selftest(void)
 unsigned int fpm_request_trace_context_selftest(void)
 {
 	struct fpm_scoreboard_proc_s proc = {0};
+	struct fpm_scoreboard_request_s proc_slots[FPM_REQUEST_SELFTEST_SLOTS] = {{0}};
 	char request_identity, other_request_identity, third_request_identity;
 	fcgi_request *request = (fcgi_request *) &request_identity;
 	fcgi_request *other_request = (fcgi_request *) &other_request_identity;
 	fcgi_request *third_request = (fcgi_request *) &third_request_identity;
 	fpm_request_context *context = NULL, *other_context = NULL, *duplicate_context = NULL;
-	fpm_request_trace_snapshot proc_snapshots[FPM_SCOREBOARD_REQUEST_SLOTS] = {{0}};
+	fpm_request_trace_snapshot proc_snapshots[FPM_REQUEST_SELFTEST_SLOTS] = {{0}};
 	fpm_request_trace_snapshot source = {0}, copy = {0};
 	fpm_request_trace_remote_context remote_first = {0}, remote_second = {0};
 	fpm_request_connection_state context_busy_open_states[FPM_REQUEST_CONNECTION_STATE_COUNT] = {{0}};
@@ -2709,20 +2810,25 @@ unsigned int fpm_request_trace_context_selftest(void)
 	unsigned long long saved_next_key = fpm_request_next_key;
 	unsigned long long first_key, second_key, saved_slot_key;
 	unsigned long long test_key_counter, test_key;
-	unsigned int i, context_index = FPM_REQUEST_CONTEXT_COUNT, request_slot_index, other_slot_index;
+	unsigned int i, context_index, request_slot_index, other_slot_index;
 	unsigned int context_busy_count = 1, context_idle_count = 0, context_closed_busy_count = 1, context_missing_count = 0;
 	int context_connection_phases_match = 0;
 	unsigned int result = 0;
 
-	for (i = 0; i < FPM_REQUEST_CONTEXT_COUNT; i++) {
+	if (!fpm_request_contexts_ensure(FPM_REQUEST_SELFTEST_SLOTS)) {
+		return 0;
+	}
+	context_index = fpm_request_context_capacity;
+	fpm_request_proc_use_slots(&proc, proc_slots, FPM_REQUEST_SELFTEST_SLOTS);
+	for (i = 0; i < fpm_request_context_capacity; i++) {
 		if (fpm_request_contexts[i].request) {
 			return 0;
 		}
-		if (context_index == FPM_REQUEST_CONTEXT_COUNT) {
+		if (context_index == fpm_request_context_capacity) {
 			context_index = i;
 		}
 	}
-	if (context_index == FPM_REQUEST_CONTEXT_COUNT) {
+	if (context_index == fpm_request_context_capacity) {
 		return 0;
 	}
 	test_key_counter = 0;
@@ -3193,7 +3299,7 @@ unsigned int fpm_request_trace_context_selftest(void)
 		result |= 1u << 5;
 	}
 	context = fpm_request_context_register(other_request, &proc);
-	if (context && context->key != second_key && context->slot < FPM_SCOREBOARD_REQUEST_SLOTS
+	if (context && context->key != second_key && context->slot < proc.request_slot_count
 		&& proc.request_slots[context->slot].used) {
 		unsigned int other_slot = context->slot;
 		fpm_request_context_remove(other_request, &proc);
@@ -3262,10 +3368,11 @@ int fpm_request_trace_interrupt_selftest(fpm_request_trace_snapshot *snapshot, u
 	unsigned int i;
 	int result = 0;
 
-	if (!snapshot || !request_key || !fpm_request_interrupt_function_active || !php_coro_current_id()) {
+	if (!snapshot || !request_key || !fpm_request_interrupt_function_active || !php_coro_current_id()
+		|| !fpm_request_contexts_ensure(FPM_REQUEST_SELFTEST_SLOTS)) {
 		return 0;
 	}
-	for (i = 0; i < FPM_REQUEST_CONTEXT_COUNT; i++) {
+	for (i = 0; i < fpm_request_context_capacity; i++) {
 		if (fpm_request_contexts[i].request == request) {
 			return 0;
 		}
@@ -3330,10 +3437,10 @@ int fpm_request_trace_slot_key_matches(const struct fpm_scoreboard_proc_s *proc,
 {
 	unsigned int i, matches = 0;
 
-	if (!proc || !key) {
+	if (!proc || !key || !proc->request_slots) {
 		return 0;
 	}
-	for (i = 0; i < FPM_SCOREBOARD_REQUEST_SLOTS; i++) {
+	for (i = 0; i < proc->request_slot_count; i++) {
 		const struct fpm_scoreboard_request_s *slot = &proc->request_slots[i];
 		if (slot->used && slot->key == key && slot->request_stage == FPM_REQUEST_EXECUTING) {
 			matches++;
@@ -3347,10 +3454,10 @@ int fpm_request_trace_slot_matches(const struct fpm_scoreboard_proc_s *proc, uns
 	unsigned int i, used = 0;
 	int matches = 0;
 
-	if (!proc || !key) {
+	if (!proc || !key || !proc->request_slots) {
 		return 0;
 	}
-	for (i = 0; i < FPM_SCOREBOARD_REQUEST_SLOTS; i++) {
+	for (i = 0; i < proc->request_slot_count; i++) {
 		const struct fpm_scoreboard_request_s *slot = &proc->request_slots[i];
 		if (!slot->used) {
 			continue;
@@ -3500,7 +3607,7 @@ static bool fpm_child_terminate_state_table_valid(const struct fpm_child_s *chil
 	if (!child) {
 		return false;
 	}
-	for (i = 0; i < FPM_SCOREBOARD_REQUEST_SLOTS; i++) {
+	for (i = 0; child->terminate_states && i < child->request_slot_count; i++) {
 		const struct fpm_child_terminate_state_s *state = &child->terminate_states[i];
 		if (!state->key) {
 			if (state->pending_since.tv_sec || state->pending_since.tv_usec) {
@@ -3528,7 +3635,7 @@ static struct fpm_child_terminate_state_s *fpm_child_terminate_state_find(
 	if (!child || !key || !fpm_child_terminate_state_table_valid(child)) {
 		return NULL;
 	}
-	for (i = 0; i < FPM_SCOREBOARD_REQUEST_SLOTS; i++) {
+	for (i = 0; child->terminate_states && i < child->request_slot_count; i++) {
 		if (child->terminate_states[i].key == key) {
 			return &child->terminate_states[i];
 		}
@@ -3550,7 +3657,7 @@ static struct fpm_child_terminate_state_s *fpm_child_terminate_state_begin(
 	if (state) {
 		return state;
 	}
-	for (i = 0; i < FPM_SCOREBOARD_REQUEST_SLOTS; i++) {
+	for (i = 0; child->terminate_states && i < child->request_slot_count; i++) {
 		state = &child->terminate_states[i];
 		if (!state->key) {
 			state->key = key;
@@ -3573,20 +3680,20 @@ static bool fpm_child_terminate_state_clear(struct fpm_child_s *child, unsigned 
 
 static unsigned int fpm_child_terminate_state_prune(
 	struct fpm_child_s *child, const struct fpm_scoreboard_proc_s *proc,
-	unsigned long long stale_keys[FPM_SCOREBOARD_REQUEST_SLOTS])
+	unsigned long long *stale_keys)
 {
 	unsigned int i, j, stale_count = 0;
 
-	if (!child || !stale_keys) {
+	if (!child || !stale_keys || !child->terminate_states) {
 		return 0;
 	}
-	for (i = 0; i < FPM_SCOREBOARD_REQUEST_SLOTS; i++) {
+	for (i = 0; i < child->request_slot_count; i++) {
 		unsigned long long key = child->terminate_states[i].key;
 		bool active = false;
 		if (!key) {
 			continue;
 		}
-		for (j = 0; proc && j < FPM_SCOREBOARD_REQUEST_SLOTS; j++) {
+		for (j = 0; proc && proc->request_slots && j < proc->request_slot_count; j++) {
 			if (proc->request_slots[j].used && proc->request_slots[j].key == key) {
 				active = true;
 				break;
@@ -3608,7 +3715,7 @@ static bool fpm_child_slowlog_state_table_valid(const struct fpm_child_s *child)
 	if (!child) {
 		return false;
 	}
-	for (i = 0; i < FPM_SCOREBOARD_REQUEST_SLOTS; i++) {
+	for (i = 0; child->slowlog_states && i < child->request_slot_count; i++) {
 		const struct fpm_child_slowlog_state_s *state = &child->slowlog_states[i];
 		if (!state->key) {
 			if (state->logged || state->trace_pending || state->safe_point_logged
@@ -3641,7 +3748,7 @@ static struct fpm_child_slowlog_state_s *fpm_child_slowlog_state_find(
 	if (!child || !key || !fpm_child_slowlog_state_table_valid(child)) {
 		return NULL;
 	}
-	for (i = 0; i < FPM_SCOREBOARD_REQUEST_SLOTS; i++) {
+	for (i = 0; child->slowlog_states && i < child->request_slot_count; i++) {
 		if (child->slowlog_states[i].key == key) {
 			return &child->slowlog_states[i];
 		}
@@ -3655,14 +3762,14 @@ static struct fpm_child_slowlog_state_s *fpm_child_slowlog_state_begin(
 	unsigned int i;
 	struct fpm_child_slowlog_state_s *state;
 
-	if (!child || !key) {
+	if (!child || !key || !child->slowlog_states || !child->request_slot_count) {
 		return NULL;
 	}
 	state = fpm_child_slowlog_state_find(child, key);
 	if (state) {
 		return state;
 	}
-	for (i = 0; i < FPM_SCOREBOARD_REQUEST_SLOTS; i++) {
+	for (i = 0; i < child->request_slot_count; i++) {
 		state = &child->slowlog_states[i];
 		if (!state->key) {
 			memset(state, 0, sizeof(*state));
@@ -3715,20 +3822,20 @@ static bool fpm_child_slowlog_trace_pending_clear(struct fpm_child_slowlog_state
 
 static unsigned int fpm_child_slowlog_state_prune(
 	struct fpm_child_s *child, const struct fpm_scoreboard_proc_s *proc,
-	unsigned long long stale_keys[FPM_SCOREBOARD_REQUEST_SLOTS])
+	unsigned long long *stale_keys)
 {
 	unsigned int i, j, stale_count = 0;
 
-	if (!child || !stale_keys) {
+	if (!child || !stale_keys || !child->slowlog_states) {
 		return 0;
 	}
-	for (i = 0; i < FPM_SCOREBOARD_REQUEST_SLOTS; i++) {
+	for (i = 0; i < child->request_slot_count; i++) {
 		unsigned long long key = child->slowlog_states[i].key;
 		bool active = false;
 		if (!key) {
 			continue;
 		}
-		for (j = 0; proc && j < FPM_SCOREBOARD_REQUEST_SLOTS; j++) {
+		for (j = 0; proc && proc->request_slots && j < proc->request_slot_count; j++) {
 			if (proc->request_slots[j].used && proc->request_slots[j].key == key) {
 				active = true;
 				break;
@@ -3771,7 +3878,7 @@ static bool fpm_request_timeout_candidate_copy(
 {
 	const struct fpm_scoreboard_request_s *slot;
 
-	if (!proc || !candidate || slot_index >= FPM_SCOREBOARD_REQUEST_SLOTS) {
+	if (!proc || !candidate || !proc->request_slots || slot_index >= proc->request_slot_count) {
 		return false;
 	}
 	slot = &proc->request_slots[slot_index];
@@ -3862,10 +3969,10 @@ typedef struct {
 static bool fpm_request_timeout_slots_plan(
 	const struct fpm_scoreboard_proc_s *proc, const struct timeval *now, int track_finished,
 	int slowlog_timeout, int terminate_timeout, bool cooperative_enabled,
-	fpm_request_timeout_slot_plan plans[FPM_SCOREBOARD_REQUEST_SLOTS], unsigned int *plan_count)
+	fpm_request_timeout_slot_plan *plans, unsigned int *plan_count)
 {
-	fpm_request_timeout_slot_plan planned[FPM_SCOREBOARD_REQUEST_SLOTS];
-	unsigned int i, j, count = 0;
+	fpm_request_timeout_slot_plan *planned;
+	unsigned int i, j, slot_count, count = 0;
 
 	if (!plan_count) {
 		return false;
@@ -3874,7 +3981,8 @@ static bool fpm_request_timeout_slots_plan(
 	if (!proc || !plans || !fpm_request_timeout_timeval_valid(now)) {
 		return false;
 	}
-	for (i = 0; i < FPM_SCOREBOARD_REQUEST_SLOTS; i++) {
+	slot_count = proc->request_slots ? proc->request_slot_count : 0;
+	for (i = 0; i < slot_count; i++) {
 		const struct fpm_scoreboard_request_s *slot = &proc->request_slots[i];
 		if (!slot->used) {
 			continue;
@@ -3890,13 +3998,18 @@ static bool fpm_request_timeout_slots_plan(
 			}
 		}
 	}
-	for (i = 0; i < FPM_SCOREBOARD_REQUEST_SLOTS; i++) {
+	planned = slot_count ? calloc(slot_count, sizeof(*planned)) : NULL;
+	if (slot_count && !planned) {
+		return false;
+	}
+	for (i = 0; i < slot_count; i++) {
 		fpm_request_timeout_candidate candidate;
 		const struct fpm_scoreboard_request_s *slot = &proc->request_slots[i];
 		if (!slot->used) {
 			continue;
 		}
 		if (!fpm_request_timeout_candidate_copy(proc, i, &candidate)) {
+			free(planned);
 			return false;
 		}
 		planned[count].slot_index = candidate.slot_index;
@@ -3907,8 +4020,9 @@ static bool fpm_request_timeout_slots_plan(
 		count++;
 	}
 	if (count) {
-		memcpy(plans, planned, count * sizeof(planned[0]));
+		memcpy(plans, planned, count * sizeof(plans[0]));
 	}
+	free(planned);
 	*plan_count = count;
 	return true;
 }
@@ -3916,15 +4030,15 @@ static bool fpm_request_timeout_slots_plan(
 static fpm_timeout_slot_selection fpm_request_find_timeout_slot(
 	const struct fpm_scoreboard_proc_s *proc, unsigned int *slot_index)
 {
-	unsigned int i, used = 0, selected_index = FPM_SCOREBOARD_REQUEST_SLOTS;
+	unsigned int i, used = 0, selected_index = FPM_REQUEST_SLOT_NONE;
 
 	if (slot_index) {
-		*slot_index = FPM_SCOREBOARD_REQUEST_SLOTS;
+		*slot_index = FPM_REQUEST_SLOT_NONE;
 	}
 	if (!proc) {
 		return FPM_TIMEOUT_SLOT_NONE;
 	}
-	for (i = 0; i < FPM_SCOREBOARD_REQUEST_SLOTS; i++) {
+	for (i = 0; proc->request_slots && i < proc->request_slot_count; i++) {
 		if (proc->request_slots[i].used) {
 			used++;
 			selected_index = i;
@@ -3996,26 +4110,40 @@ static int fpm_request_select_timeout_slot(struct fpm_scoreboard_proc_s *proc, u
 unsigned int fpm_request_timeout_slot_selftest(void)
 {
 	struct fpm_scoreboard_proc_s proc = {0};
+	struct fpm_scoreboard_request_s proc_slots[FPM_REQUEST_SELFTEST_SLOTS] = {{0}};
+	struct fpm_scoreboard_request_s swapped_slots[FPM_REQUEST_SELFTEST_SLOTS] = {{0}};
+	struct fpm_scoreboard_request_s invalid_slots[FPM_REQUEST_SELFTEST_SLOTS] = {{0}};
 	struct fpm_child_s gate_child = {0}, gate_child_before;
+	struct fpm_child_terminate_state_s gate_terminate_states[FPM_REQUEST_SELFTEST_SLOTS] = {{0}};
+	struct fpm_child_slowlog_state_s gate_slowlog_states[FPM_REQUEST_SELFTEST_SLOTS] = {{0}};
 	struct fpm_child_s diagnostic_child_a = {0}, diagnostic_child_b = {0};
+	struct fpm_child_terminate_state_s diagnostic_a_terminate_states[FPM_REQUEST_SELFTEST_SLOTS] = {{0}};
+	struct fpm_child_slowlog_state_s diagnostic_a_slowlog_states[FPM_REQUEST_SELFTEST_SLOTS] = {{0}};
+	struct fpm_child_terminate_state_s diagnostic_b_terminate_states[FPM_REQUEST_SELFTEST_SLOTS] = {{0}};
+	struct fpm_child_slowlog_state_s diagnostic_b_slowlog_states[FPM_REQUEST_SELFTEST_SLOTS] = {{0}};
 	fpm_request_timeout_candidate candidate;
 	fpm_request_timeout_decision decision;
-	fpm_request_timeout_slot_plan plans[FPM_SCOREBOARD_REQUEST_SLOTS];
-	fpm_request_timeout_slot_plan swapped_plans[FPM_SCOREBOARD_REQUEST_SLOTS];
-	fpm_request_timeout_slot_plan plan_sentinel[FPM_SCOREBOARD_REQUEST_SLOTS];
+	fpm_request_timeout_slot_plan plans[FPM_REQUEST_SELFTEST_SLOTS];
+	fpm_request_timeout_slot_plan swapped_plans[FPM_REQUEST_SELFTEST_SLOTS];
+	fpm_request_timeout_slot_plan plan_sentinel[FPM_REQUEST_SELFTEST_SLOTS];
 	struct fpm_scoreboard_proc_s proc_before, proc_swapped, proc_invalid;
 	struct fpm_scoreboard_request_s swap_slot;
 	struct timeval now, elapsed;
 	unsigned long long key = 99;
 	unsigned int slot_index, result = 0, plan_count, swapped_count;
 
+	fpm_request_proc_use_slots(&proc, proc_slots, FPM_REQUEST_SELFTEST_SLOTS);
+	fpm_request_child_use_local_states(&gate_child, gate_terminate_states, gate_slowlog_states, FPM_REQUEST_SELFTEST_SLOTS);
+	fpm_request_child_use_local_states(&diagnostic_child_a, diagnostic_a_terminate_states, diagnostic_a_slowlog_states, FPM_REQUEST_SELFTEST_SLOTS);
+	fpm_request_child_use_local_states(&diagnostic_child_b, diagnostic_b_terminate_states, diagnostic_b_slowlog_states, FPM_REQUEST_SELFTEST_SLOTS);
+
 	proc.request_stage = FPM_REQUEST_INFO;
 	strlcpy(proc.request_uri, "unchanged", sizeof(proc.request_uri));
 	slot_index = 99;
 	if (fpm_request_find_timeout_slot(NULL, &slot_index) == FPM_TIMEOUT_SLOT_NONE
-		&& slot_index == FPM_SCOREBOARD_REQUEST_SLOTS
+		&& slot_index == FPM_REQUEST_SLOT_NONE
 		&& fpm_request_find_timeout_slot(&proc, &slot_index) == FPM_TIMEOUT_SLOT_NONE
-		&& slot_index == FPM_SCOREBOARD_REQUEST_SLOTS
+		&& slot_index == FPM_REQUEST_SLOT_NONE
 		&& fpm_request_select_timeout_slot(&proc, &key, false) == 0
 		&& key == 0 && proc.request_stage == FPM_REQUEST_INFO
 		&& !strcmp(proc.request_uri, "unchanged")) {
@@ -4043,7 +4171,7 @@ unsigned int fpm_request_timeout_slot_selftest(void)
 		&& proc.request_stage == FPM_REQUEST_INFO && !strcmp(proc.request_uri, "unchanged")) {
 		result |= 1u << 7;
 	}
-	if (!fpm_request_timeout_candidate_copy(&proc, FPM_SCOREBOARD_REQUEST_SLOTS, &candidate)
+	if (!fpm_request_timeout_candidate_copy(&proc, FPM_REQUEST_SELFTEST_SLOTS, &candidate)
 		&& !fpm_request_timeout_candidate_copy(&proc, 1, &candidate)) {
 		result |= 1u << 9;
 	}
@@ -4156,9 +4284,11 @@ unsigned int fpm_request_timeout_slot_selftest(void)
 		result |= 1u << 19;
 	}
 	proc_swapped = proc;
-	swap_slot = proc_swapped.request_slots[0];
-	proc_swapped.request_slots[0] = proc_swapped.request_slots[1];
-	proc_swapped.request_slots[1] = swap_slot;
+	swap_slot = proc_slots[1];
+	memcpy(swapped_slots, proc_slots, sizeof(swapped_slots));
+	swapped_slots[0] = swap_slot;
+	swapped_slots[1] = proc_slots[0];
+	proc_swapped.request_slots = swapped_slots;
 	proc_before = proc_swapped;
 	if (fpm_request_timeout_slots_plan(&proc_swapped, &now, 1, 20, 10, true,
 		swapped_plans, &swapped_count)
@@ -4177,6 +4307,8 @@ unsigned int fpm_request_timeout_slot_selftest(void)
 		result |= 1u << 20;
 	}
 	proc_invalid = proc;
+	memcpy(invalid_slots, proc_slots, sizeof(invalid_slots));
+	proc_invalid.request_slots = invalid_slots;
 	proc_invalid.request_slots[1].key = proc_invalid.request_slots[0].key;
 	plan_count = 99;
 	if (!fpm_request_timeout_slots_plan(&proc_invalid, &now, 0, 20, 10, true, plans, &plan_count)
@@ -4185,6 +4317,8 @@ unsigned int fpm_request_timeout_slot_selftest(void)
 		result |= 1u << 21;
 	}
 	proc_invalid = proc;
+	memcpy(invalid_slots, proc_slots, sizeof(invalid_slots));
+	proc_invalid.request_slots = invalid_slots;
 	proc_invalid.request_slots[1].key = 0;
 	plan_count = 99;
 	if (!fpm_request_timeout_slots_plan(&proc_invalid, &now, 0, 20, 10, true, plans, &plan_count)
@@ -4204,6 +4338,8 @@ unsigned int fpm_request_timeout_slot_selftest(void)
 	memset(plans, 0xa5, sizeof(plans));
 	memcpy(plan_sentinel, plans, sizeof(plans));
 	proc_invalid = proc;
+	memcpy(invalid_slots, proc_slots, sizeof(invalid_slots));
+	proc_invalid.request_slots = invalid_slots;
 	proc_invalid.request_slots[0].request_stage = (enum fpm_request_stage_e) 99;
 	plan_count = 99;
 	if (!fpm_request_timeout_slots_plan(&proc_invalid, &now, 0, 20, 10, true, plans, &plan_count)
@@ -4211,6 +4347,8 @@ unsigned int fpm_request_timeout_slot_selftest(void)
 		result |= 1u << 25;
 	}
 	proc_invalid = proc;
+	memcpy(invalid_slots, proc_slots, sizeof(invalid_slots));
+	proc_invalid.request_slots = invalid_slots;
 	proc_invalid.request_slots[1].accepted.tv_usec = 1000000;
 	plan_count = 99;
 	if (!fpm_request_timeout_slots_plan(&proc_invalid, &now, 0, 20, 10, true, plans, &plan_count)
@@ -4218,6 +4356,8 @@ unsigned int fpm_request_timeout_slot_selftest(void)
 		result |= 1u << 26;
 	}
 	proc_invalid = proc;
+	memcpy(invalid_slots, proc_slots, sizeof(invalid_slots));
+	proc_invalid.request_slots = invalid_slots;
 	proc_invalid.request_slots[1].accepted.tv_sec = -1;
 	plan_count = 99;
 	if (!fpm_request_timeout_slots_plan(&proc_invalid, &now, 0, 20, 10, true, plans, &plan_count)
@@ -4225,6 +4365,8 @@ unsigned int fpm_request_timeout_slot_selftest(void)
 		result |= 1u << 27;
 	}
 	proc_invalid = proc;
+	memcpy(invalid_slots, proc_slots, sizeof(invalid_slots));
+	proc_invalid.request_slots = invalid_slots;
 	proc_invalid.request_slots[1].accepted.tv_sec = now.tv_sec + 1;
 	plan_count = 99;
 	if (!fpm_request_timeout_slots_plan(&proc_invalid, &now, 0, 20, 10, true, plans, &plan_count)
@@ -4258,7 +4400,7 @@ unsigned int fpm_request_timeout_slot_selftest(void)
 	}
 	slot_index = 99;
 	if (fpm_request_find_timeout_slot(&proc, &slot_index) == FPM_TIMEOUT_SLOT_AMBIGUOUS
-		&& slot_index == FPM_SCOREBOARD_REQUEST_SLOTS) {
+		&& slot_index == FPM_REQUEST_SLOT_NONE) {
 		result |= 1u << 6;
 	}
 	proc.request_stage = FPM_REQUEST_INFO;
@@ -4299,8 +4441,13 @@ unsigned int fpm_request_timeout_slot_selftest(void)
 unsigned int fpm_request_slowlog_state_selftest(void)
 {
 	struct fpm_child_s child = {0};
+	struct fpm_child_terminate_state_s terminate_states[FPM_REQUEST_SELFTEST_SLOTS] = {{0}};
+	struct fpm_child_slowlog_state_s slowlog_states[FPM_REQUEST_SELFTEST_SLOTS] = {{0}};
+	fpm_request_child_use_local_states(&child, terminate_states, slowlog_states, FPM_REQUEST_SELFTEST_SLOTS);
 	struct fpm_scoreboard_proc_s proc = {0};
-	unsigned long long stale_keys[FPM_SCOREBOARD_REQUEST_SLOTS] = {0};
+	struct fpm_scoreboard_request_s proc_slots[FPM_REQUEST_SELFTEST_SLOTS] = {{0}};
+	fpm_request_proc_use_slots(&proc, proc_slots, FPM_REQUEST_SELFTEST_SLOTS);
+	unsigned long long stale_keys[FPM_REQUEST_SELFTEST_SLOTS] = {0};
 	struct fpm_child_slowlog_state_s *state_a, *state_b;
 	struct timeval trace_a_since = {10, 100}, trace_b_since = {11, 100}, trace_check = {12, 100};
 	unsigned int stale_count, result = 0;
@@ -4400,12 +4547,12 @@ unsigned int fpm_request_slowlog_state_selftest(void)
 			result |= 1u << 13;
 		}
 	}
-	memset(&child, 0, sizeof(child));
+	fpm_request_child_use_local_states(&child, terminate_states, slowlog_states, FPM_REQUEST_SELFTEST_SLOTS);
 	child.slowlog_states[0].logged = true;
 	if (!fpm_child_slowlog_state_table_valid(&child)) {
 		result |= 1u << 14;
 	}
-	memset(&child, 0, sizeof(child));
+	fpm_request_child_use_local_states(&child, terminate_states, slowlog_states, FPM_REQUEST_SELFTEST_SLOTS);
 	child.slowlog_states[0].key = 401;
 	child.slowlog_states[0].trace_pending = true;
 	child.slowlog_states[0].trace_pending_since = trace_a_since;
@@ -4438,11 +4585,16 @@ unsigned int fpm_request_slowlog_state_selftest(void)
 unsigned int fpm_request_child_terminate_state_selftest(void)
 {
 	struct fpm_child_s child = {0};
+	struct fpm_child_terminate_state_s terminate_states[FPM_REQUEST_SELFTEST_SLOTS] = {{0}};
+	struct fpm_child_slowlog_state_s slowlog_states[FPM_REQUEST_SELFTEST_SLOTS] = {{0}};
+	fpm_request_child_use_local_states(&child, terminate_states, slowlog_states, FPM_REQUEST_SELFTEST_SLOTS);
 	struct fpm_scoreboard_proc_s proc = {0};
+	struct fpm_scoreboard_request_s proc_slots[FPM_REQUEST_SELFTEST_SLOTS] = {{0}};
+	fpm_request_proc_use_slots(&proc, proc_slots, FPM_REQUEST_SELFTEST_SLOTS);
 	struct timeval first = {10, 100};
 	struct timeval retry = {90, 900};
 	struct timeval reused = {20, 200};
-	unsigned long long stale_keys[FPM_SCOREBOARD_REQUEST_SLOTS] = {0};
+	unsigned long long stale_keys[FPM_REQUEST_SELFTEST_SLOTS] = {0};
 	struct fpm_child_terminate_state_s *state_a, *state_b;
 	unsigned int stale_count, result = 0;
 
@@ -4511,12 +4663,12 @@ unsigned int fpm_request_child_terminate_state_selftest(void)
 			result |= 1u << 10;
 		}
 	}
-	memset(child.terminate_states, 0, sizeof(child.terminate_states));
+	memset(child.terminate_states, 0, sizeof(*child.terminate_states) * FPM_REQUEST_SELFTEST_SLOTS);
 	child.terminate_states[0].pending_since.tv_usec = 1;
 	if (!fpm_child_terminate_state_table_valid(&child)) {
 		result |= 1u << 11;
 	}
-	memset(child.terminate_states, 0, sizeof(child.terminate_states));
+	memset(child.terminate_states, 0, sizeof(*child.terminate_states) * FPM_REQUEST_SELFTEST_SLOTS);
 	child.terminate_states[0].key = 301;
 	child.terminate_states[0].pending_since.tv_usec = 1000000;
 	if (!fpm_child_terminate_state_table_valid(&child)) {
@@ -4611,19 +4763,72 @@ static void fpm_request_ambiguous_cooperative_terminate(struct fpm_child_s *chil
 }
 #endif
 
+/* Working memory of fpm_request_check_timed_out(), sized by the pool's request slot count. The common small
+ * counts live inline; larger pools get one heap block. */
+#define FPM_REQUEST_TIMEOUT_INLINE_SLOTS FPM_SCOREBOARD_REQUEST_SLOTS_MIN
+
+typedef struct {
+	struct fpm_scoreboard_request_s inline_slots[FPM_REQUEST_TIMEOUT_INLINE_SLOTS];
+	fpm_request_timeout_slot_plan inline_plans[FPM_REQUEST_TIMEOUT_INLINE_SLOTS];
+	unsigned long long inline_terminate_keys[FPM_REQUEST_TIMEOUT_INLINE_SLOTS];
+	unsigned long long inline_slowlog_keys[FPM_REQUEST_TIMEOUT_INLINE_SLOTS];
+	void *block;
+	struct fpm_scoreboard_request_s *proc_slots;
+	fpm_request_timeout_slot_plan *timeout_plans;
+	unsigned long long *stale_terminate_keys;
+	unsigned long long *stale_slowlog_keys;
+} fpm_request_timeout_scratch;
+
+static bool fpm_request_timeout_scratch_init(fpm_request_timeout_scratch *scratch, unsigned int slot_count)
+{
+	size_t slots_size, plans_size, keys_size, total;
+	char *block;
+
+	memset(scratch, 0, sizeof(*scratch));
+	if (slot_count <= FPM_REQUEST_TIMEOUT_INLINE_SLOTS) {
+		scratch->proc_slots = scratch->inline_slots;
+		scratch->timeout_plans = scratch->inline_plans;
+		scratch->stale_terminate_keys = scratch->inline_terminate_keys;
+		scratch->stale_slowlog_keys = scratch->inline_slowlog_keys;
+		return true;
+	}
+	/* slot_count is an unsigned int, so these products cannot overflow size_t on any supported platform. */
+	slots_size = sizeof(struct fpm_scoreboard_request_s) * slot_count;
+	plans_size = sizeof(fpm_request_timeout_slot_plan) * slot_count;
+	keys_size = sizeof(unsigned long long) * slot_count;
+	total = slots_size + plans_size + 2 * keys_size;
+	block = malloc(total);
+	if (!block) {
+		return false;
+	}
+	scratch->block = block;
+	scratch->proc_slots = (struct fpm_scoreboard_request_s *) block;
+	scratch->timeout_plans = (fpm_request_timeout_slot_plan *) (block + slots_size);
+	scratch->stale_terminate_keys = (unsigned long long *) (block + slots_size + plans_size);
+	scratch->stale_slowlog_keys = (unsigned long long *) (block + slots_size + plans_size + keys_size);
+	return true;
+}
+
+static void fpm_request_timeout_scratch_free(fpm_request_timeout_scratch *scratch)
+{
+	free(scratch->block);
+	scratch->block = NULL;
+}
+
 void fpm_request_check_timed_out(struct fpm_child_s *child, struct timeval *now, int terminate_timeout, int slowlog_timeout, int track_finished) /* {{{ */
 {
 	struct fpm_scoreboard_proc_s proc, *proc_p;
 	fpm_request_timeout_candidate candidate = {0};
-	fpm_request_timeout_slot_plan timeout_plans[FPM_SCOREBOARD_REQUEST_SLOTS];
-	unsigned int timeout_plan_count, plan_index;
+	fpm_request_timeout_scratch scratch;
+	fpm_request_timeout_slot_plan *timeout_plans;
+	unsigned int timeout_plan_count, plan_index, slot_count;
 	unsigned long long request_key = 0;
 	bool cooperative_enabled = false;
 #ifdef PHP_COROUTINE
-	unsigned long long stale_terminate_keys[FPM_SCOREBOARD_REQUEST_SLOTS];
+	unsigned long long *stale_terminate_keys;
 	unsigned int stale_terminate_count, i;
 #if HAVE_FPM_TRACE
-	unsigned long long stale_slowlog_keys[FPM_SCOREBOARD_REQUEST_SLOTS];
+	unsigned long long *stale_slowlog_keys;
 	unsigned int stale_slowlog_count;
 	struct fpm_child_slowlog_state_s *slowlog_state;
 #endif
@@ -4640,6 +4845,26 @@ void fpm_request_check_timed_out(struct fpm_child_s *child, struct timeval *now,
 	}
 
 	proc = *proc_p;
+	slot_count = proc.request_slot_count;
+	/* The request slots are no longer part of the proc header: copy them as well, while the proc is still
+	 * locked, so that everything below works on one consistent snapshot. */
+	if (!fpm_request_timeout_scratch_init(&scratch, slot_count)) {
+		fpm_scoreboard_proc_release(proc_p);
+		zlog(ZLOG_WARNING, "[pool %s] child %d: unable to allocate timeout scratch for %u request slots; skipping this check",
+			child->wp->config->name, (int) child->pid, slot_count);
+		return;
+	}
+	if (slot_count) {
+		memcpy(scratch.proc_slots, proc_p->request_slots, sizeof(*scratch.proc_slots) * slot_count);
+	}
+	proc.request_slots = scratch.proc_slots;
+	timeout_plans = scratch.timeout_plans;
+#ifdef PHP_COROUTINE
+	stale_terminate_keys = scratch.stale_terminate_keys;
+#if HAVE_FPM_TRACE
+	stale_slowlog_keys = scratch.stale_slowlog_keys;
+#endif
+#endif
 	fpm_scoreboard_proc_release(proc_p);
 #ifdef PHP_COROUTINE
 	cooperative_enabled = child->wp->config->request_terminate_timeout_cooperative;
@@ -4652,7 +4877,7 @@ void fpm_request_check_timed_out(struct fpm_child_s *child, struct timeval *now,
 		zlog(ZLOG_ALERT, "[pool %s] child %d has corrupt per-generation timeout state; terminating worker",
 			child->wp->config->name, (int) child->pid);
 		fpm_pctl_kill(child->pid, FPM_PCTL_TERM);
-		return;
+		goto done;
 	}
 	if (state_gate == FPM_TIMEOUT_STATE_GATE_AMBIGUOUS) {
 #else
@@ -4730,7 +4955,7 @@ void fpm_request_check_timed_out(struct fpm_child_s *child, struct timeval *now,
 			}
 		}
 #endif
-		return;
+		goto done;
 	}
 	}
 #ifdef PHP_COROUTINE
@@ -4778,7 +5003,7 @@ void fpm_request_check_timed_out(struct fpm_child_s *child, struct timeval *now,
 		if (!fpm_request_timeout_candidate_plan(&candidate, now, track_finished,
 			slowlog_timeout, terminate_timeout, cooperative_enabled,
 			slot_status == FPM_TIMEOUT_SLOT_UNIQUE, &decision)) {
-			return;
+			goto done;
 		}
 		tv = decision.elapsed;
 
@@ -4886,6 +5111,8 @@ void fpm_request_check_timed_out(struct fpm_child_s *child, struct timeval *now,
 			}
 		}
 	}
+done:
+	fpm_request_timeout_scratch_free(&scratch);
 }
 /* }}} */
 

@@ -1,0 +1,8 @@
+--
+     
+     Warning: openssl_csr_export_to_file(): X.509 Certificate Signing Request cannot be retrieved in %s on line %d
+     bool(false)
+024- TypeError: openssl_csr_export_to_file(): Argument #1 ($csr) must be of type OpenSSLCertificateSigningRequest|string, OpenSSLAsymmetricKey given
+024+ 
+025+ Warning: openssl_csr_export_to_file(): X.509 Certificate Signing Request cannot be retrieved in /sddata/DEV/php/php-8.6.0co/ext/openssl/tests/openssl_csr_export_to_file_basic.php on line 38
+     bool(true)

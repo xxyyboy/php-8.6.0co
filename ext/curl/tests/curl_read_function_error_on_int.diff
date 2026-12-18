@@ -1,0 +1,5 @@
+001- ValueError: The CURLOPT_READFUNCTION callback must return a string or CURL_READFUNC_ABORT or CURL_READFUNC_PAUSE
+002- string(29) "operation aborted by callback"
+001+ array(0) {
+002+ }
+003+ string(0) ""

@@ -1,0 +1,7 @@
+     Test: read function throws exception
+002- Exception: read exception
+003- bool(true)
+002+ Hello World!
+003+ Hello World!bool(false)
+     Test: read function is null
+     bool(true)

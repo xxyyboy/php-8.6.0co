@@ -1,0 +1,14 @@
+
+---- EXPECTED OUTPUT
+Test: read function throws exception
+Exception: read exception
+bool(true)
+Test: read function is null
+bool(true)
+---- ACTUAL OUTPUT
+Test: read function throws exception
+Hello World!
+Hello World!bool(false)
+Test: read function is null
+bool(true)
+---- FAILED

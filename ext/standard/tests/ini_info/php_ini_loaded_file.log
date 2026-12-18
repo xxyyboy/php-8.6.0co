@@ -1,0 +1,8 @@
+
+---- EXPECTED OUTPUT
+bool\(false\)
+string\(\d+\) ".*[\/\\]loaded\.ini"
+---- ACTUAL OUTPUT
+string(39) "/sddata/DEV/php/php-8.6.0co/tmp-php.ini"
+string(66) "/sddata/DEV/php/php-8.6.0co/ext/standard/tests/ini_info/loaded.ini"
+---- FAILED
