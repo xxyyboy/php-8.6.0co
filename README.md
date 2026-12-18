@@ -2,12 +2,14 @@
 [中文]
 基于原版的PHP8.6修改的。
 
-编译：'/sddata/DEV/php/php-8.6.0/configure' CFLAGS="-fPIE -O2"  LDFLAGS="-pie"   '--prefix=/data/app/php86' '--enable-fpm' '--enable-shared' '--enable-static' '--with-pdo_mysql' '--enable-cli' '--enable-sockets' '--enable-dom' '--enable-fileinfo' '--enable-xml' '--enable-calendar' '--with-openssl' '--enable-mbstring' '--with-curl' '--with-zlib' 'CURL_CFLAGS=-I/usr/include' 'CURL_LIBS=-L/sddata/DEV/php/build-deps/lib -lcurl' '--enable-zts' '--enable-coroutine'  '--enable-soap' '--enable-ftp'  'PKG_CONFIG_PATH=/sddata/DEV/php/build-deps/pkgconfig:/lib64/pkgconfig'
+`编译`：
+'/sddata/DEV/php/php-8.6.0/configure' CFLAGS="-fPIE -O2"  LDFLAGS="-pie"   '--prefix=/data/app/php86' '--enable-fpm' '--enable-shared' '--enable-static' '--with-pdo_mysql' '--enable-cli' '--enable-sockets' '--enable-dom' '--enable-fileinfo' '--enable-xml' '--enable-calendar' '--with-openssl' '--enable-mbstring' '--with-curl' '--with-zlib' 'CURL_CFLAGS=-I/usr/include' 'CURL_LIBS=-L/sddata/DEV/php/build-deps/lib -lcurl' '--enable-zts' '--enable-coroutine'  '--enable-soap' '--enable-ftp'  'PKG_CONFIG_PATH=/sddata/DEV/php/build-deps/pkgconfig:/lib64/pkgconfig'
 
-关键：'--enable-zts' '--enable-coroutine' 需要这两个同时开启。
+`关键`：'--enable-zts' '--enable-coroutine' 需要这两个同时开启。
 
-www.conf  配置：
+`www.conf`  配置：
 下面这个配置个人可以修改，最大pm.max_coroutines为1000
+
 配置 修改为 pm = static
 pm.max_children = 16        ; 水平扩展维度，按 CPU 与内存定
 pm.max_coroutines = 200       ; 每 worker 的 I/O 重叠倍数
@@ -34,8 +36,10 @@ Build: '/sddata/DEV/php/php-8.6.0/configure' CFLAGS="-fPIE -O2" LDFLAGS="-pie" '
 
 Key point: '--enable-zts' and '--enable-coroutine' must both be enabled.
 
-www.conf settings:
+`www.conf` settings :
+
 The following settings can be adjusted as needed; the maximum pm.max_coroutines is 1000.
+
 Change the settings to pm = static
 pm.max_children = 16 ; horizontal scaling dimension, determined by CPU and memory
 pm.max_coroutines = 200 ; I/O overlap multiplier per worker
