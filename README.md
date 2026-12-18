@@ -26,6 +26,7 @@ pm.max_coroutines = 200       ; 每 worker 的 I/O 重叠倍数
 | Redis RESP ECHO | 13,754（16） | 11,767（128） | 0.86× | 16 | 16 |
 | cURL → MySQL → Redis → stream 链路 | 168（16） | 1,297（128） | 7.71× | 16 | 128 |
 | TCP 后台 sleep 后返回 | 496（64） | 3,637（128） | 7.34× | 16 | 128 |
+
 注明：因所有的部署都部署在同一台16核心的机器上，压测会互相影响，这里也是验证一个模拟数据参考。
 
 欢迎提 issues，别问，问就是21年就想修改了，一直修改了一半，直到AI加持。
@@ -58,6 +59,7 @@ Benchmark results:
 | Redis RESP ECHO| 	13,754 (16)	| 11,767 (128)| 0.86×| 	16	| 16| 
 | cURL → MySQL → Redis → stream chain	| 168 (16)| 	1,297 (128)| 	7.71×	| 16	128| 
 | TCP backend returns after sleep| 	496 (64)| 	3,637 (128)| 	7.34×	| 16| 	128| 
+
 Note: since all deployments run on the same 16-core machine, the benchmarks interfere with each other; these figures are intended only as simulated reference data.
 
 Issues are welcome. And no questions, please — the short answer is I wanted to make these changes back in 2021, got halfway through and left it there, until AI gave me the push.
