@@ -50,13 +50,14 @@ pm.max_children = 16 ; horizontal scaling dimension, determined by CPU and memor
 pm.max_coroutines = 200 ; I/O overlap multiplier per worker
 
 Benchmark results:
-Scenario	Stock PHP 8.6 peak RPS (concurrency)	PHP 8.6co coroutine build peak RPS (concurrency)	Ratio	Concurrency at which stock saturates	Concurrency at which coroutine build saturates
-Direct response, no I/O	14,488 (128)	12,884 (32)	0.89×	32	32
-cURL request to backend HTTP	499 (16)	3,623 (128)	7.26×	16	128
-PDO MySQL persistent connection	522 (128)	3,705 (128)	7.09×	16	128
-Redis RESP ECHO	13,754 (16)	11,767 (128)	0.86×	16	16
-cURL → MySQL → Redis → stream chain	168 (16)	1,297 (128)	7.71×	16	128
-TCP backend returns after sleep	496 (64)	3,637 (128)	7.34×	16	128
+| Scenario	| Stock PHP 8.6 peak RPS (concurrency)	| PHP 8.6co coroutine build peak RPS (concurrency)	| Ratio	| Concurrency at which stock saturates	| Concurrency at which coroutine build saturates| 
+| --- | --- | --- | --- | --- | --- |
+| Direct response, no I/O	| 14,488 (128)	| 12,884 (32)| 	0.89×	| 32| 	32| 
+| cURL request to backend HTTP| 	499 (16)	| 3,623 (128)	| 7.26×	| 16	| 128| 
+| PDO MySQL persistent connection| 	522 (128)| 	3,705 (128)| 	7.09×| 	16| 	128| 
+| Redis RESP ECHO| 	13,754 (16)	| 11,767 (128)| 0.86×| 	16	| 16| 
+| cURL → MySQL → Redis → stream chain	| 168 (16)| 	1,297 (128)| 	7.71×	| 16	128| 
+| TCP backend returns after sleep| 	496 (64)| 	3,637 (128)| 	7.34×	| 16| 	128| 
 Note: since all deployments run on the same 16-core machine, the benchmarks interfere with each other; these figures are intended only as simulated reference data.
 
 Issues are welcome. And no questions, please — the short answer is I wanted to make these changes back in 2021, got halfway through and left it there, until AI gave me the push.
