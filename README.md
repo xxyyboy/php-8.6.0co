@@ -18,6 +18,7 @@ pm.max_coroutines = 200       ; 每 worker 的 I/O 重叠倍数
 
 
 压测数据如下：
+并发128
 | 场景 | php8.6原版峰值 RPS（出现并发） | php8.6co协程版峰值 RPS（出现并发） | 倍数 | 原版开始饱和的并发 | 协程版开始饱和的并发 |
 | --- | --- | --- | --- | --- | --- |
 | 直返，无 I/O | 14,488（128） | 12,884（32） | 0.89× | 32 | 32 |
@@ -26,6 +27,16 @@ pm.max_coroutines = 200       ; 每 worker 的 I/O 重叠倍数
 | Redis RESP ECHO | 13,754（16） | 11,767（128） | 0.86× | 16 | 16 |
 | cURL → MySQL → Redis → stream 链路 | 168（16） | 1,297（128） | 7.71× | 16 | 128 |
 | TCP 后台 sleep 后返回 | 496（64） | 3,637（128） | 7.34× | 16 | 128 |
+
+并发512
+|场景|	原版 RPS|	协程版 RPS|	倍数|	协程版 p50|	原版 p50|
+| --- | --- | --- | --- | --- | --- |
+|cURL 请求后台 HTTP|	501	|11,258	|22.5×	|42.5 ms|	1,026 ms|
+|PDO MySQL 持久连接	|522	|13,631	|26.1×	|33.8 ms	|979 ms|
+|TCP 后台 sleep 后返回	|499|	11,588|	23.2×	|40.3 ms|	1,031 ms|
+|cURL → MySQL → Redis → stream 链路|	170	|2,763|	16.2×	|169 ms|	2,998 ms|
+|直返	|35,053	|32,030|	0.91×	|10.3 ms|	13.0 ms|
+|Redis	|15,758	|15,180	|0.96×	|20.6 ms|	23.3 ms|
 
 注明：因所有的部署都部署在同一台16核心的机器上，压测会互相影响，这里也是验证一个模拟数据参考。
 
@@ -51,6 +62,7 @@ pm.max_children = 16 ; horizontal scaling dimension, determined by CPU and memor
 pm.max_coroutines = 200 ; I/O overlap multiplier per worker
 
 Benchmark results:
+Concurrency:128
 | Scenario	| Stock PHP 8.6 peak RPS (concurrency)	| PHP 8.6co coroutine build peak RPS (concurrency)	| Ratio	| Concurrency at which stock saturates	| Concurrency at which coroutine build saturates| 
 | --- | --- | --- | --- | --- | --- |
 | Direct response, no I/O	| 14,488 (128)	| 12,884 (32)| 	0.89×	| 32| 	32| 
@@ -61,6 +73,16 @@ Benchmark results:
 | TCP backend returns after sleep| 	496 (64)| 	3,637 (128)| 	7.34×	| 16| 	128| 
 
 Note: since all deployments run on the same 16-core machine, the benchmarks interfere with each other; these figures are intended only as simulated reference data.
+
+Concurrency:512
+|Scenario| Original RPS| Coroutine RPS| Multiple| Coroutine p50| Original p50|
+| --- | --- | --- | --- | --- | --- |
+|cURL 请求后台 HTTP|	501	|11,258	|22.5×	|42.5 ms|	1,026 ms|
+|PDO MySQL 持久连接	|522	|13,631	|26.1×	|33.8 ms	|979 ms|
+|TCP 后台 sleep 后返回	|499|	11,588|	23.2×	|40.3 ms|	1,031 ms|
+|cURL → MySQL → Redis → stream 链路|	170	|2,763|	16.2×	|169 ms|	2,998 ms|
+|直返	|35,053	|32,030|	0.91×	|10.3 ms|	13.0 ms|
+|Redis	|15,758	|15,180	|0.96×	|20.6 ms|	23.3 ms|
 
 Issues are welcome. And no questions, please — the short answer is I wanted to make these changes back in 2021, got halfway through and left it there, until AI gave me the push.
 
