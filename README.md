@@ -1,6 +1,6 @@
 
 [中文]
-基于原版的PHP修改的，下面是原版的PHP的readme内容。
+基于原版的PHP8.6修改的。
 
 编译：'/sddata/DEV/php/php-8.6.0/configure' CFLAGS="-fPIE -O2"  LDFLAGS="-pie"   '--prefix=/data/app/php86' '--enable-fpm' '--enable-shared' '--enable-static' '--with-pdo_mysql' '--enable-cli' '--enable-sockets' '--enable-dom' '--enable-fileinfo' '--enable-xml' '--enable-calendar' '--with-openssl' '--enable-mbstring' '--with-curl' '--with-zlib' 'CURL_CFLAGS=-I/usr/include' 'CURL_LIBS=-L/sddata/DEV/php/build-deps/lib -lcurl' '--enable-zts' '--enable-coroutine'  '--enable-soap' '--enable-ftp'  'PKG_CONFIG_PATH=/sddata/DEV/php/build-deps/pkgconfig:/lib64/pkgconfig'
 
@@ -28,7 +28,7 @@ pm.max_coroutines = 200       ; 每 worker 的 I/O 重叠倍数
 
 
 [English]
-Based on the original PHP release; the original PHP README content is reproduced below.
+Based on the original PHP8.6 release; 
 
 Build: '/sddata/DEV/php/php-8.6.0/configure' CFLAGS="-fPIE -O2" LDFLAGS="-pie" '--prefix=/data/app/php86' '--enable-fpm' '--enable-shared' '--enable-static' '--with-pdo_mysql' '--enable-cli' '--enable-sockets' '--enable-dom' '--enable-fileinfo' '--enable-xml' '--enable-calendar' '--with-openssl' '--enable-mbstring' '--with-curl' '--with-zlib' 'CURL_CFLAGS=-I/usr/include' 'CURL_LIBS=-L/sddata/DEV/php/build-deps/lib -lcurl' '--enable-zts' '--enable-coroutine' '--enable-soap' '--enable-ftp' 'PKG_CONFIG_PATH=/sddata/DEV/php/build-deps/pkgconfig:/lib64/pkgconfig'
 
@@ -53,6 +53,8 @@ Note: since all deployments run on the same 16-core machine, the benchmarks inte
 Issues are welcome. And no questions, please — the short answer is I wanted to make these changes back in 2021, got halfway through and left it there, until AI gave me the push.
 
 
+
+下面是原版的PHP的readme内容:
 
 <div align="center">
     <a href="https://www.php.net">
