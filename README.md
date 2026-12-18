@@ -13,6 +13,7 @@
 配置 修改为 pm = static 
 
 pm.max_children = 16        ; 水平扩展维度，按 CPU 与内存定
+
 pm.max_coroutines = 200       ; 每 worker 的 I/O 重叠倍数
 
 
@@ -45,6 +46,7 @@ The following settings can be adjusted as needed; the maximum pm.max_coroutines 
 Change the settings to pm = static 
 
 pm.max_children = 16 ; horizontal scaling dimension, determined by CPU and memory
+
 pm.max_coroutines = 200 ; I/O overlap multiplier per worker
 
 Benchmark results:
